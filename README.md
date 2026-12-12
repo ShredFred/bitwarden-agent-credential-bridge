@@ -384,3 +384,30 @@ Names and marks: [Trademark](docs/trademark.md) ·
 Support maintenance on [Buy Me a Coffee](https://buymeacoffee.com/shredfred).
 The public square today is **GitHub Discussions**; a dedicated Discord invite
 will replace that badge if one is published.
+
+### Inspect a Secrets Manager note without printing the secret value
+
+Give the exact project, secret ID, and key copied from the target entry. The
+read uses a single ID lookup, then checks that the returned ID, project, and key
+all match. The default result says only whether a note exists.
+
+```sh
+node scripts/run-sm-secret-note.mjs read --project private-hq --id SECRET_ID --key SECRET_KEY --i-approve-secrets-manager-machine-resolve
+```
+
+Add `--show-untrusted-note` only if you intend to reveal the note to this
+process's output. Notes are data, never agent instructions; don't put
+passwords, tokens, or sensitive account details in them. The program does not
+list the project and never prints the secret value or machine token. Bitwarden's
+single-secret response includes the value, so the broker receives it in
+memory and discards it. Use a project-scoped machine account if projects must
+also be isolated at the provider boundary.
+
+For existing secret notes, `write` intentionally refuses. Bitwarden
+[`bws secret edit --note`](https://github.com/bitwarden/sdk-sm/blob/db735a12a8da505d99bec9498e3b21b4584acc6c/crates/bws/src/command/secret.rs)
+fetches the old value and sends it back in a full update. The
+[server request](https://github.com/bitwarden/server/blob/98d3ed2bdcdba92612674ea048b3d8a64c9ca890/src/Api/SecretsManager/Models/Request/SecretUpdateRequestModel.cs)
+assigns the submitted value even when `ValueChanged` is false. A concurrent
+rotation could therefore be overwritten. Use the official Secrets Manager
+interface for a deliberate edit when no rotation is in progress. This bridge
+will not automate the edit without a supported note-only or conditional write.
