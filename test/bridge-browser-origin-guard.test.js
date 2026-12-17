@@ -4,6 +4,7 @@ import { createPlaywrightPageAdapter } from '../src/bridge-browser-playwright-ad
 
 const origin = 'http://127.0.0.1:12345';
 const other = 'http://127.0.0.1:12346';
+const fixture = '<form action="/login"><input name="user"><input name="pass" type="password"><button>Login</button></form>';
 const errorCode = (code) => (error) => error.code === code;
 
 test('unapproved origin and cross-origin login route fail before browser launch', async () => {
@@ -22,6 +23,7 @@ test('unexpected navigation stops before password fill and masks screenshot', as
   const filled = [];
   const page = {
     url: () => url,
+    content: async () => fixture,
     goto: async (target) => { url = target; },
     locator: (selector) => ({
       fill: async () => {
@@ -50,5 +52,42 @@ test('unexpected navigation stops before password fill and masks screenshot', as
     await assert.rejects(adapter.screenshotPage(), errorCode('origin_mismatch'));
   } finally {
     await adapter.close();
+  }
+});
+
+test('same-origin action mutation and submit overrides are refused before password exposure', async () => {
+  for (const [html, code] of [
+    [fixture.replace('action="/login"', 'action="/elsewhere"'), 'target_kind_mismatch'],
+    [fixture.replace('action="/login"', 'action="' + other + '/login"'), 'origin_mismatch'],
+    [fixture.replace('<button>', '<button formaction="/elsewhere">'), 'target_kind_mismatch'],
+  ]) {
+    const filled = [];
+    const page = {
+      url: () => origin + '/login',
+      goto: async () => {},
+      content: async () => filled.length ? html : fixture,
+      locator: (selector) => ({
+        fill: async () => { filled.push(selector); },
+      }),
+    };
+    const playwright = { chromium: { launch: async () => ({
+      newContext: async () => ({ newPage: async () => page, close: async () => {} }),
+      close: async () => {},
+    }) } };
+    const adapter = await createPlaywrightPageAdapter({ origin, loginPath: '/login', playwright });
+    try {
+      await assert.rejects(adapter.submitLogin({
+        formAction: origin + '/login',
+        usernameField: 'user',
+        passwordField: 'pass',
+        username: 'invented-user',
+        password: 'synthetic-only',
+        hiddenNames: [],
+        maxRedirectHops: 0,
+      }), errorCode(code));
+      assert.deepEqual(filled, ['input[name="user"]']);
+    } finally {
+      await adapter.close();
+    }
   }
 });

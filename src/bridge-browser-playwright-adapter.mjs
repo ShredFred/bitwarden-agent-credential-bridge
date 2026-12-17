@@ -108,13 +108,13 @@ export async function createPlaywrightPageAdapter(options) {
         void submit.hiddenNames;
         void submit.maxRedirectHops;
         assertSameOrigin(submit.formAction, origin);
-        assertSameOrigin(page.url(), origin);
+        await assertPinnedLoginForm(page, origin, submit);
         const usernameSel = nameSelector(submit.usernameField, false);
         const passwordSel = nameSelector(submit.passwordField, true);
         await page.locator(usernameSel).fill(submit.username);
-        assertSameOrigin(page.url(), origin);
+        await assertPinnedLoginForm(page, origin, submit);
         await page.locator(passwordSel).fill(submit.password);
-        assertSameOrigin(page.url(), origin);
+        await assertPinnedLoginForm(page, origin, submit);
         await clickAuthorizedSubmit(page, submit.submitLabel);
         await page.waitForLoadState('domcontentloaded');
         const url = page.url();
@@ -250,6 +250,35 @@ function assertSameOrigin(url, origin) {
   }
   if (parsed.origin !== origin || parsed.username || parsed.password) {
     throw new BridgeBrowserTargetingError('origin_mismatch');
+  }
+}
+
+async function assertPinnedLoginForm(page, origin, submit) {
+  const pageUrl = page.url();
+  assertSameOrigin(pageUrl, origin);
+  const html = await page.content();
+  if (page.url() !== pageUrl) {
+    throw new BridgeBrowserTargetingError('origin_mismatch');
+  }
+  const facts = parseLoginPageFacts(html, pageUrl);
+  if (facts.challenge !== 'none') {
+    throw new BridgeBrowserTargetingError('challenge_blocked');
+  }
+  assertSameOrigin(facts.form_action, origin);
+  if (facts.form_action !== new URL(submit.formAction).href) {
+    throw new BridgeBrowserTargetingError('target_kind_mismatch');
+  }
+  // HTML snapshot parsing does not model base URLs, button action overrides
+  // or multiple potential form owners. The loopback fixture needs none.
+  if ((html.match(/<form\b/gi) || []).length !== 1
+    || /<base\b|\sformaction\s*=/i.test(html)) {
+    throw new BridgeBrowserTargetingError('target_kind_mismatch');
+  }
+  const username = facts.fields.filter((field) => field.name === submit.usernameField);
+  const password = facts.fields.filter((field) => field.name === submit.passwordField);
+  if (username.length !== 1 || username[0].hidden || username[0].type === 'password'
+    || password.length !== 1 || password[0].type !== 'password') {
+    throw new BridgeBrowserTargetingError('target_kind_mismatch');
   }
 }
 
