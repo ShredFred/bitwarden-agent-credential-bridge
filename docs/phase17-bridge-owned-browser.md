@@ -146,3 +146,22 @@ those ops. Use the HTTP credential brokers (or stop) instead.
 - Not cookie export, `state-save`, MFA/CAPTCHA solving, or screenshots during
   password fill
 - `authorization_ready` remains false
+
+## Multi-stage sign-in readiness (not enabled)
+
+The current policy and candidate selection contract describe a single form.
+The adapter refuses an email-only form, an unrecognized password action, and a
+human verification challenge before any combined credential injection. Real
+Chromium loopback tests assert no password remains in the browser and the
+server sees no POST for all three cases.
+
+A later opt-in contract needs separate exact states: an approved email-only
+page/action, a separately approved password page/action, and a terminal human
+challenge outcome. Bind this contract and one-use action permission to the
+current session generation and main frame. Release only the field approved for
+the observed step after checking its fresh DOM and exact destination; allow one
+transition to the pinned password page, then reverify before password entry.
+Unknown pages/actions or challenges stop. Do not collect, persist, submit or
+export an OTP. Handle continuation in a human-owned authenticated session.
+Do not infer these states from labels alone or reuse the one-form injection
+endpoint for the first step. No public-origin access is enabled by these tests.
