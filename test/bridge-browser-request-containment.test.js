@@ -99,3 +99,101 @@ test('email-only, unrecognized password stage and human challenge cannot receive
     await site.close();
   }
 });
+
+test('synthetic opt-in uses separately approved stages and stops before human challenge', async (t) => {
+  let playwright;
+  try {
+    playwright = await import('playwright');
+    const browser = await playwright.chromium.launch({ headless: true });
+    await browser.close();
+  } catch {
+    if (process.env.BRIDGE_REQUIRE_REAL_BROWSER === '1') throw new Error('Chromium required');
+    t.skip('Playwright Chromium installation unavailable');
+    return;
+  }
+  for (const challenged of [false, true]) {
+    const seen = [];
+    const site = await listen(async (req, res) => {
+      res.setHeader('content-type', 'text/html');
+      const path = req.url;
+      if (req.method === 'POST') {
+        const chunks = [];
+        for await (const chunk of req) chunks.push(chunk);
+        const body = new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
+        seen.push([path, [...body.keys()]]);
+        res.writeHead(303, { location: path === '/email' ? '/password' : '/home' }).end();
+      } else if (path === '/email') {
+        res.end('<form action="/email" method="post"><input name="user" type="email"><button>Next</button></form>');
+      } else if (path === '/password' && challenged) {
+        res.end('<h1>Enter your verification code</h1><input name="otp" autocomplete="one-time-code">');
+      } else if (path === '/password') {
+        res.end('<form action="/password" method="post"><input name="pass" type="password"><button>Login</button></form>');
+      } else {
+        res.end('<h1>Sample account overview</h1>');
+      }
+    });
+    let adapter;
+    let activePage;
+    const wrapped = { chromium: { launch: async (options) => {
+      const browser = await playwright.chromium.launch(options);
+      return {
+        close: () => browser.close(),
+        newContext: async (settings) => {
+          const context = await browser.newContext(settings);
+          return {
+            close: () => context.close(),
+            on: (...args) => context.on(...args),
+            route: (...args) => context.route(...args),
+            routeWebSocket: (...args) => context.routeWebSocket(...args),
+            newPage: async () => {
+              activePage = await context.newPage();
+              return activePage;
+            },
+          };
+        },
+      };
+    } } };
+    try {
+      adapter = await createPlaywrightPageAdapter({
+        origin: site.origin, loginPath: '/email', successPath: '/home',
+        allowedPaths: ['/password', '/home'], playwright: wrapped,
+        stagedLogin: {
+          email: { page: '/email', action: '/email', field: 'user', label: 'Next' },
+          password: { page: '/password', action: '/password', field: 'pass', label: 'Login' },
+        },
+      });
+      const rejects = (code) => (error) => error.code === code;
+      const staleEmail = { stage: 'email', generation: 1 };
+      await assert.rejects(adapter.advanceLoginStage(staleEmail, 'synthetic@example.invalid'), rejects('invalid_request'));
+      assert.deepEqual(await adapter.inspectLoginStage(), { state: 'email', generation: 1 });
+      await activePage.reload({ waitUntil: 'domcontentloaded' });
+      await assert.rejects(adapter.advanceLoginStage(staleEmail, 'synthetic@example.invalid'), rejects('invalid_request'));
+      assert.deepEqual(await adapter.inspectLoginStage(), { state: 'email', generation: 2 });
+      await assert.rejects(adapter.advanceLoginStage(staleEmail, 'synthetic@example.invalid'), rejects('invalid_request'));
+      const email = { stage: 'email', generation: 2 };
+      const password = { stage: 'password', generation: 3 };
+      await assert.rejects(adapter.advanceLoginStage(password, 'synthetic-only'), rejects('invalid_request'));
+      await assert.rejects(adapter.submitLogin({}), rejects('command_forbidden'));
+      const afterEmail = await adapter.advanceLoginStage(email, 'synthetic@example.invalid');
+      assert.deepEqual(seen, [['/email', ['user']]]);
+      if (challenged) {
+        await assert.rejects(adapter.passwordFieldsOccupied(), /closed/i);
+        assert.deepEqual(afterEmail, { state: 'human_challenge', generation: 3 });
+        await assert.rejects(adapter.advanceLoginStage(password, 'synthetic-only'), rejects('command_forbidden'));
+        assert.deepEqual(seen, [['/email', ['user']]]);
+      } else {
+        assert.equal(await adapter.passwordFieldsOccupied(), false);
+        assert.deepEqual(afterEmail, { state: 'password', generation: 3 });
+        await assert.rejects(adapter.advanceLoginStage(password, 'synthetic-only'), rejects('invalid_request'));
+        assert.deepEqual(await adapter.inspectLoginStage(), { state: 'password', generation: 3 });
+        await assert.rejects(adapter.advanceLoginStage(email, 'synthetic@example.invalid'), rejects('invalid_request'));
+        assert.deepEqual(await adapter.advanceLoginStage(password, 'synthetic-only'), { state: 'landed', generation: 4 });
+        assert.deepEqual(seen, [['/email', ['user']], ['/password', ['pass']]]);
+        await assert.rejects(adapter.advanceLoginStage(password, 'synthetic-only'), rejects('command_forbidden'));
+      }
+    } finally {
+      await adapter?.close();
+      await site.close();
+    }
+  }
+});

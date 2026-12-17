@@ -17,6 +17,7 @@ const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
  *   formAction?: string,
  *   successPath?: string,
  *   allowedPaths?: string[],
+ *   stagedLogin?: { email: object, password: object },
  *   playwright?: object,
  *   browser?: 'chromium' | 'firefox' | 'webkit',
  *   headless?: boolean,
@@ -53,6 +54,20 @@ export async function createPlaywrightPageAdapter(options) {
   const submitUrl = localPath(options.formAction ?? options.loginPath);
   const successUrl = options.successPath ? localPath(options.successPath) : null;
   const readUrls = new Set([localPath(options.loginPath), ...(options.allowedPaths ?? []).map(localPath)]);
+  let stages = null;
+  if (options.stagedLogin !== undefined) {
+    const { email, password } = options.stagedLogin ?? {};
+    stages = [
+      parseStage(email, 'email', localPath),
+      parseStage(password, 'password', localPath),
+    ];
+    if (stages[0].page !== loginUrl || stages[0].page === stages[1].page
+      || stages[0].action === stages[1].action || !successUrl
+      || stages.some((stage) => stage.page === successUrl || stage.action === successUrl)
+      || !readUrls.has(successUrl) || !readUrls.has(stages[1].page)) {
+      throw new BridgeBrowserTargetingError('invalid_request');
+    }
+  }
   const playwright = options.playwright ?? await importPlaywright();
   const requested = options.browser ?? 'chromium';
   const browserType = pickBrowser(playwright, requested);
@@ -74,13 +89,36 @@ export async function createPlaywrightPageAdapter(options) {
 
   let context;
   let page;
-  let pendingRedirect = false;
-  let permitLoginPost = false;
-  const followVerifiedRedirect = async () => {
-    if (!pendingRedirect) return;
-    pendingRedirect = false;
-    await page.goto(successUrl, { waitUntil: 'domcontentloaded' });
+  let pendingRedirect = null;
+  let postPermit = null;
+  let generation = 1;
+  let stageIndex = 0;
+  let stagedBusy = false;
+  let stageStopped = false;
+  let observedStage = null;
+  let documentGeneration = 0;
+  let stageInitializing = true;
+
+  const stopStaged = async () => {
+    stageStopped = true;
+    observedStage = null;
+    await context.close().catch(() => {});
+    await browser.close().catch(() => {});
   };
+
+  async function submitPinnedNavigation(action, redirect, label, document = null, fieldBody = null) {
+    pendingRedirect = null;
+    postPermit = { action, redirect, document, fieldBody };
+    try {
+      await clickAuthorizedSubmit(page, label);
+      await page.waitForLoadState('domcontentloaded');
+    } finally {
+      postPermit = null;
+    }
+    const next = pendingRedirect;
+    pendingRedirect = null;
+    if (next) await page.goto(next, { waitUntil: 'domcontentloaded' });
+  }
   try {
     context = await browser.newContext({
       acceptDownloads: false,
@@ -102,43 +140,62 @@ export async function createPlaywrightPageAdapter(options) {
         assertSameOrigin(url, origin);
         // Unknown/extra frames and popups never reach the network. A
         // main-frame request before the page is known is also refused.
+        const permit = postPermit;
         if (!page || request.frame() !== page.mainFrame()
-          || (method === 'GET' ? !readUrls.has(url) : method !== 'POST' || url !== submitUrl
-            || !permitLoginPost || !request.isNavigationRequest())) {
+          || (method === 'GET' ? !readUrls.has(url) : method !== 'POST' || !permit || url !== permit.action
+            || (permit.document !== null && permit.document !== documentGeneration) || !request.isNavigationRequest())) {
           await route.abort();
           return;
         }
-        if (method === 'POST') permitLoginPost = false;
+        if (method === 'POST') {
+          postPermit = null;
+          if (permit.fieldBody !== null
+            && (request.headers()['content-type'] !== 'application/x-www-form-urlencoded'
+              || request.postData() !== permit.fieldBody)) {
+            await route.abort();
+            return;
+          }
+        }
         response = await route.fetch({ maxRedirects: 0, maxRetries: 0, timeout: 5000 });
         const status = response.status();
         if (status >= 300 && status < 400) {
           const location = response.headers().location;
           // Playwright never intercepts the follow-up of a forwarded 3xx.
           // Only the pinned login success path can turn into a separate GET.
-          if ((status !== 302 && status !== 303) || method !== 'POST'
-            || !successUrl || !readUrls.has(successUrl) || !location
-            || new URL(location, url).href !== successUrl) {
+          const target = method === 'POST' ? permit?.redirect : null;
+          if ((status !== 302 && status !== 303) || !target
+            || !readUrls.has(target) || !location || new URL(location, url).href !== target) {
             await route.abort();
             return;
           }
-          pendingRedirect = true;
+          pendingRedirect = target;
           await route.fulfill({ status: 200, contentType: 'text/html', body: '<html></html>' });
           return;
         }
         await route.fulfill({ response });
       } catch {
-        pendingRedirect = false;
+        pendingRedirect = null;
         await route.abort().catch(() => {});
       } finally {
         await response?.dispose().catch(() => {});
       }
     });
     page = await context.newPage();
+    if (stages) {
+      page.on('framenavigated', (frame) => {
+        if (frame === page.mainFrame()) {
+          documentGeneration++;
+          if (!stageInitializing && !stagedBusy) generation++;
+          observedStage = null;
+        }
+      });
+    }
     context.on('page', (extra) => {
       if (extra !== page) void extra.close().catch(() => {});
     });
     await page.goto(loginUrl, { waitUntil: 'domcontentloaded' });
     assertSameOrigin(page.url(), origin);
+    stageInitializing = false;
   } catch (error) {
     if (context) await context.close().catch(() => {});
     await browser.close().catch(() => {});
@@ -149,6 +206,7 @@ export async function createPlaywrightPageAdapter(options) {
   return {
     origin,
     async snapshotPage() {
+      if (stages) throw new BridgeBrowserTargetingError('command_forbidden');
       try {
         const url = page.url();
         assertSameOrigin(url, origin);
@@ -174,6 +232,7 @@ export async function createPlaywrightPageAdapter(options) {
      */
     async submitLogin(submit) {
       try {
+        if (stages) throw new BridgeBrowserTargetingError('command_forbidden');
         void submit.hiddenNames;
         void submit.maxRedirectHops;
         assertSameOrigin(submit.formAction, origin);
@@ -187,15 +246,7 @@ export async function createPlaywrightPageAdapter(options) {
         await assertPinnedLoginForm(page, origin, submit);
         await page.locator(passwordSel).fill(submit.password);
         await assertPinnedLoginForm(page, origin, submit);
-        pendingRedirect = false;
-        permitLoginPost = true;
-        try {
-          await clickAuthorizedSubmit(page, submit.submitLabel);
-          await page.waitForLoadState('domcontentloaded');
-        } finally {
-          permitLoginPost = false;
-        }
-        await followVerifiedRedirect();
+        await submitPinnedNavigation(submitUrl, successUrl, submit.submitLabel);
         const url = page.url();
         assertSameOrigin(url, origin);
         const html = await page.content();
@@ -206,10 +257,80 @@ export async function createPlaywrightPageAdapter(options) {
       }
     },
 
+    // Opt-in synthetic driver only; not wired to the agent HTTP API.
+    async inspectLoginStage() {
+      if (!stages || stagedBusy) throw new BridgeBrowserTargetingError('command_forbidden');
+      if (stageStopped) return { state: 'stopped', generation };
+      if (stageIndex === stages.length) return { state: 'landed', generation };
+      stagedBusy = true;
+      const document = documentGeneration;
+      try {
+        await assertPinnedStage(page, origin, stages[stageIndex]);
+        if (document !== documentGeneration) throw new BridgeBrowserTargetingError('target_kind_mismatch');
+        observedStage = { generation, document };
+        return { state: stages[stageIndex].kind, generation };
+      } catch (error) {
+        await stopStaged();
+        generation++;
+        if (error?.code === 'challenge_blocked') return { state: 'human_challenge', generation };
+        if (error instanceof BridgeBrowserTargetingError) throw error;
+        throw new BridgeBrowserTargetingError('adapter_failed');
+      } finally {
+        stagedBusy = false;
+      }
+    },
+
+    async advanceLoginStage(approval, value) {
+      if (!stages || stagedBusy || stageStopped || stageIndex >= stages.length) {
+        throw new BridgeBrowserTargetingError('command_forbidden');
+      }
+      const stage = stages[stageIndex];
+      if (observedStage?.generation !== generation || observedStage.document !== documentGeneration
+        || approval?.generation !== generation || approval?.stage !== stage.kind
+        || Object.keys(approval).length !== 2 || typeof value !== 'string'
+        || value.length < 1 || value.length > 256 || /[\u0000-\u001f\u007f]/.test(value)) {
+        throw new BridgeBrowserTargetingError('invalid_request');
+      }
+      stagedBusy = true;
+      const document = documentGeneration;
+      observedStage = null;
+      generation++;
+      try {
+        await assertPinnedStage(page, origin, stage);
+        if (document !== documentGeneration) throw new BridgeBrowserTargetingError('target_kind_mismatch');
+        await page.locator(nameSelector(stage.field, stage.kind === 'password')).fill(value);
+        await assertPinnedStage(page, origin, stage);
+        if (document !== documentGeneration) throw new BridgeBrowserTargetingError('target_kind_mismatch');
+        const next = stages[stageIndex + 1]?.page ?? successUrl;
+        await submitPinnedNavigation(
+          stage.action, next, stage.label, document,
+          new URLSearchParams([[stage.field, value]]).toString(),
+        );
+        const observedUrl = page.url();
+        assertSameOrigin(observedUrl, origin);
+        if (parseLoginPageFacts(await page.content(), observedUrl).challenge !== 'none') {
+          await stopStaged();
+          return { state: 'human_challenge', generation };
+        }
+        if (observedUrl !== next || document === documentGeneration) throw new BridgeBrowserTargetingError('target_kind_mismatch');
+        if (stages[stageIndex + 1]) await assertPinnedStage(page, origin, stages[stageIndex + 1]);
+        stageIndex++;
+        return { state: stages[stageIndex]?.kind ?? 'landed', generation };
+      } catch (error) {
+        await stopStaged();
+        if (error?.code === 'challenge_blocked') return { state: 'human_challenge', generation };
+        if (error instanceof BridgeBrowserTargetingError) throw error;
+        throw new BridgeBrowserTargetingError('adapter_failed');
+      } finally {
+        stagedBusy = false;
+      }
+    },
+
     /**
      * @param {string} absoluteUrl
      */
     async goto(absoluteUrl) {
+      if (stages) throw new BridgeBrowserTargetingError('command_forbidden');
       try {
         const target = new URL(absoluteUrl);
         assertSameOrigin(target.href, origin);
@@ -238,6 +359,7 @@ export async function createPlaywrightPageAdapter(options) {
     },
 
     async screenshotPage() {
+      if (stages) throw new BridgeBrowserTargetingError('command_forbidden');
       try {
         assertSameOrigin(page.url(), origin);
         if (await passwordFieldsOccupied(page)) {
@@ -264,6 +386,7 @@ export async function createPlaywrightPageAdapter(options) {
     },
 
     async resetLoginPage() {
+      if (stages) throw new BridgeBrowserTargetingError('command_forbidden');
       try {
         await page.goto(loginUrl, { waitUntil: 'domcontentloaded' });
         assertSameOrigin(page.url(), origin);
@@ -329,6 +452,40 @@ function assertSameOrigin(url, origin) {
   }
   if (parsed.origin !== origin || parsed.username || parsed.password) {
     throw new BridgeBrowserTargetingError('origin_mismatch');
+  }
+}
+
+function parseStage(config, kind, localPath) {
+  if (!config || Object.keys(config).length !== 4
+    || typeof config.field !== 'string' || typeof config.label !== 'string'
+    || !/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(config.field)
+    || !/^[a-zA-Z0-9][a-zA-Z0-9 _.-]{0,63}$/.test(config.label)
+    || typeof config.page !== 'string' || typeof config.action !== 'string') {
+    throw new BridgeBrowserTargetingError('invalid_request');
+  }
+  return Object.freeze({
+    kind, field: config.field, label: config.label,
+    page: localPath(config.page), action: localPath(config.action),
+  });
+}
+
+async function assertPinnedStage(page, origin, stage) {
+  const pageUrl = page.url();
+  assertSameOrigin(pageUrl, origin);
+  if (pageUrl !== stage.page) throw new BridgeBrowserTargetingError('target_kind_mismatch');
+  const html = await page.content();
+  if (page.url() !== pageUrl) throw new BridgeBrowserTargetingError('origin_mismatch');
+  const facts = parseLoginPageFacts(html, pageUrl);
+  if (facts.challenge !== 'none') throw new BridgeBrowserTargetingError('challenge_blocked');
+  if (facts.form_action !== stage.action || (html.match(/<form\b/gi) || []).length !== 1
+    || /<base\b|\s(?:formaction|formtarget|target)\s*=/i.test(html)) {
+    throw new BridgeBrowserTargetingError('target_kind_mismatch');
+  }
+  const fields = facts.fields.filter((field) => !field.hidden);
+  const buttons = facts.buttons.filter((button) => button.type === 'submit');
+  if (fields.length !== 1 || fields[0].name !== stage.field || fields[0].type !== stage.kind
+    || buttons.length !== 1 || buttons[0].label !== stage.label) {
+    throw new BridgeBrowserTargetingError('target_kind_mismatch');
   }
 }
 

@@ -147,7 +147,7 @@ those ops. Use the HTTP credential brokers (or stop) instead.
   password fill
 - `authorization_ready` remains false
 
-## Multi-stage sign-in readiness (not enabled)
+## Multi-stage sign-in (synthetic adapter opt-in only)
 
 The current policy and candidate selection contract describe a single form.
 The adapter refuses an email-only form, an unrecognized password action, and a
@@ -155,13 +155,18 @@ human verification challenge before any combined credential injection. Real
 Chromium loopback tests assert no password remains in the browser and the
 server sees no POST for all three cases.
 
-A later opt-in contract needs separate exact states: an approved email-only
-page/action, a separately approved password page/action, and a terminal human
-challenge outcome. Bind this contract and one-use action permission to the
-current session generation and main frame. Release only the field approved for
-the observed step after checking its fresh DOM and exact destination; allow one
-transition to the pinned password page, then reverify before password entry.
-Unknown pages/actions or challenges stop. Do not collect, persist, submit or
-export an OTP. Handle continuation in a human-owned authenticated session.
-Do not infer these states from labels alone or reuse the one-form injection
-endpoint for the first step. No public-origin access is enabled by these tests.
+The existing adapter has an optional internal two-stage contract for loopback
+test fixtures only. Configure exact local page/action/field/label for each
+stage and an allow-listed destination. A fresh value-free observation and
+separate approval bind each step to its generation and main-frame document.
+The staged POST permit is consumed once and accepts only the expected single
+form field. A same-URL reload invalidates a prior approval. Unknown or
+unexpected forms, destinations and human challenges stop and close the test
+browser. No OTP is collected, persisted, forwarded or submitted; a human
+needs a separate authenticated session. The observed final state is merely
+a landing on the pinned path, not authenticated-account evidence.
+
+This opt-in path is not routed through any CLI, agent HTTP API, public host
+policy, or credential resolver. It does not change the default single-form
+path. It is not a public-site login mechanism, network isolation boundary, or
+an authorization grant.
