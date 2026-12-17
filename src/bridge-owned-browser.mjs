@@ -109,6 +109,9 @@ export async function startBridgeOwnedBrowser(options) {
         adapter = await createPlaywrightPageAdapter({
           origin: policy.login_origin,
           loginPath: policy.login_path,
+          formAction: policy.form_action,
+          successPath: policy.success_path,
+          allowedPaths: policy.allowed_paths,
           playwright: options.playwright,
           headless,
           browser: options.browser,

@@ -34,7 +34,7 @@ test('unexpected navigation stops before password fill and masks screenshot', as
     screenshot: async () => assert.fail('screenshot captured'),
   };
   const playwright = { chromium: { launch: async () => ({
-    newContext: async () => ({ newPage: async () => page, close: async () => {} }),
+    newContext: async () => ({ newPage: async () => page, route: async () => {}, routeWebSocket: async () => {}, on: () => {}, close: async () => {} }),
     close: async () => {},
   }) } };
   const adapter = await createPlaywrightPageAdapter({ origin, loginPath: '/login', playwright });
@@ -71,7 +71,7 @@ test('same-origin action mutation and submit overrides are refused before passwo
       }),
     };
     const playwright = { chromium: { launch: async () => ({
-      newContext: async () => ({ newPage: async () => page, close: async () => {} }),
+      newContext: async () => ({ newPage: async () => page, route: async () => {}, routeWebSocket: async () => {}, on: () => {}, close: async () => {} }),
       close: async () => {},
     }) } };
     const adapter = await createPlaywrightPageAdapter({ origin, loginPath: '/login', playwright });

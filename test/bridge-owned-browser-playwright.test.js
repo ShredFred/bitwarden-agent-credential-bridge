@@ -107,7 +107,7 @@ function makeStubPlaywright(origin) {
         stub.launchOptions = opts;
         return {
           newContext: async () => ({
-            newPage: async () => page,
+            newPage: async () => page, route: async () => {}, routeWebSocket: async () => {}, on: () => {},
             cookies: async () => cookieStore.map((cookie) => ({ ...cookie })),
             close: async () => {},
           }),

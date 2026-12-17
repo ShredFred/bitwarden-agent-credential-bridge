@@ -124,7 +124,7 @@
     "uninstall:sm": "node scripts/uninstall-sm-machine.mjs",
     "test:phase15": "node --test --test-concurrency=1 test/secrets-manager-endpoints.test.js test/secrets-manager-allow-config.test.js test/secrets-manager-local-lifecycle.test.js",
     "test:phase16": "node --test --test-concurrency=1 test/ssh-ftp-session-broker.test.js test/operational-bridge.test.js test/secrets-manager-resolver.test.js",
-    "test:phase17": "node --test --test-concurrency=1 test/bridge-browser-targeting.test.js test/bridge-owned-browser.test.js test/bridge-owned-browser-exposure.test.js test/bridge-owned-browser-playwright.test.js test/bridge-owned-browser-cli.test.js test/operational-bridge.test.js",
+    "test:phase17": "node --test --test-concurrency=1 test/bridge-browser-targeting.test.js test/bridge-browser-origin-guard.test.js test/bridge-browser-request-containment.test.js test/bridge-owned-browser.test.js test/bridge-owned-browser-exposure.test.js test/bridge-owned-browser-playwright.test.js test/bridge-owned-browser-cli.test.js test/operational-bridge.test.js",
     "live:sm-matrix": "node scripts/run-sm-multi-class-matrix.mjs",
     "seed:sm": "node scripts/seed-sm-operational.mjs",
     "import:local-to-sm": "node scripts/run-local-to-sm-import.mjs",

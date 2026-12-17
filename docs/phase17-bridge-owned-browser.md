@@ -68,6 +68,15 @@ npx playwright install chromium
 
 Then start with `--driver playwright` (headless) or `--driver playwright --headed`.
 
+The loopback Playwright adapter limits routed HTTP requests to the main
+frame, exact configured GET paths and the single login POST. It disables
+service workers and WebSocket connections and closes extra pages. The adapter
+does not forward HTTP redirects to the browser: only a POST's 302/303 to the
+exact configured success path can become a separate allow-listed GET.
+These are application-level controls, not host-level egress isolation or
+approval for any public origin. Multi-stage or cross-origin forms remain
+unsupported.
+
 Raw `playwright-cli`, Chrome extensions, and agent CDP remain forbidden. If a
 task needs cookies or storage state, use the HTTP credential brokers instead
 of asking this surface to grow export ops.

@@ -14,6 +14,9 @@ const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
  * @param {{
  *   origin: string,
  *   loginPath: string,
+ *   formAction?: string,
+ *   successPath?: string,
+ *   allowedPaths?: string[],
  *   playwright?: object,
  *   browser?: 'chromium' | 'firefox' | 'webkit',
  *   headless?: boolean,
@@ -39,6 +42,17 @@ export async function createPlaywrightPageAdapter(options) {
     throw new BridgeBrowserTargetingError('origin_mismatch');
   }
   assertSameOrigin(loginUrl, origin);
+  const localPath = (path) => {
+    const target = new URL(path, origin);
+    assertSameOrigin(target.href, origin);
+    if (path !== target.pathname || target.search || target.hash) {
+      throw new BridgeBrowserTargetingError('invalid_request');
+    }
+    return target.href;
+  };
+  const submitUrl = localPath(options.formAction ?? options.loginPath);
+  const successUrl = options.successPath ? localPath(options.successPath) : null;
+  const readUrls = new Set([localPath(options.loginPath), ...(options.allowedPaths ?? []).map(localPath)]);
   const playwright = options.playwright ?? await importPlaywright();
   const requested = options.browser ?? 'chromium';
   const browserType = pickBrowser(playwright, requested);
@@ -60,14 +74,69 @@ export async function createPlaywrightPageAdapter(options) {
 
   let context;
   let page;
+  let pendingRedirect = false;
+  let permitLoginPost = false;
+  const followVerifiedRedirect = async () => {
+    if (!pendingRedirect) return;
+    pendingRedirect = false;
+    await page.goto(successUrl, { waitUntil: 'domcontentloaded' });
+  };
   try {
     context = await browser.newContext({
       acceptDownloads: false,
       javaScriptEnabled: true,
       bypassCSP: false,
       ignoreHTTPSErrors: false,
+      serviceWorkers: 'block',
+    });
+    if (typeof context.route !== 'function' || typeof context.routeWebSocket !== 'function') {
+      throw new BridgeBrowserTargetingError('adapter_failed');
+    }
+    await context.routeWebSocket('**/*', (socket) => socket.close());
+    await context.route('**/*', async (route) => {
+      let response;
+      try {
+        const request = route.request();
+        const url = request.url();
+        const method = request.method();
+        assertSameOrigin(url, origin);
+        // Unknown/extra frames and popups never reach the network. A
+        // main-frame request before the page is known is also refused.
+        if (!page || request.frame() !== page.mainFrame()
+          || (method === 'GET' ? !readUrls.has(url) : method !== 'POST' || url !== submitUrl
+            || !permitLoginPost || !request.isNavigationRequest())) {
+          await route.abort();
+          return;
+        }
+        if (method === 'POST') permitLoginPost = false;
+        response = await route.fetch({ maxRedirects: 0, maxRetries: 0, timeout: 5000 });
+        const status = response.status();
+        if (status >= 300 && status < 400) {
+          const location = response.headers().location;
+          // Playwright never intercepts the follow-up of a forwarded 3xx.
+          // Only the pinned login success path can turn into a separate GET.
+          if ((status !== 302 && status !== 303) || method !== 'POST'
+            || !successUrl || !readUrls.has(successUrl) || !location
+            || new URL(location, url).href !== successUrl) {
+            await route.abort();
+            return;
+          }
+          pendingRedirect = true;
+          await route.fulfill({ status: 200, contentType: 'text/html', body: '<html></html>' });
+          return;
+        }
+        await route.fulfill({ response });
+      } catch {
+        pendingRedirect = false;
+        await route.abort().catch(() => {});
+      } finally {
+        await response?.dispose().catch(() => {});
+      }
     });
     page = await context.newPage();
+    context.on('page', (extra) => {
+      if (extra !== page) void extra.close().catch(() => {});
+    });
     await page.goto(loginUrl, { waitUntil: 'domcontentloaded' });
     assertSameOrigin(page.url(), origin);
   } catch (error) {
@@ -108,6 +177,9 @@ export async function createPlaywrightPageAdapter(options) {
         void submit.hiddenNames;
         void submit.maxRedirectHops;
         assertSameOrigin(submit.formAction, origin);
+        if (submit.formAction !== submitUrl) {
+          throw new BridgeBrowserTargetingError('target_kind_mismatch');
+        }
         await assertPinnedLoginForm(page, origin, submit);
         const usernameSel = nameSelector(submit.usernameField, false);
         const passwordSel = nameSelector(submit.passwordField, true);
@@ -115,8 +187,15 @@ export async function createPlaywrightPageAdapter(options) {
         await assertPinnedLoginForm(page, origin, submit);
         await page.locator(passwordSel).fill(submit.password);
         await assertPinnedLoginForm(page, origin, submit);
-        await clickAuthorizedSubmit(page, submit.submitLabel);
-        await page.waitForLoadState('domcontentloaded');
+        pendingRedirect = false;
+        permitLoginPost = true;
+        try {
+          await clickAuthorizedSubmit(page, submit.submitLabel);
+          await page.waitForLoadState('domcontentloaded');
+        } finally {
+          permitLoginPost = false;
+        }
+        await followVerifiedRedirect();
         const url = page.url();
         assertSameOrigin(url, origin);
         const html = await page.content();
