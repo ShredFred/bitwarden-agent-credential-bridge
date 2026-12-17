@@ -75,6 +75,7 @@ function usage() {
     commands: [
       'bw-sm presets',
       'bw-sm exists <mivia|private-hq> <key|prefix:foo_>',
+      'bw-sm search <approved-project> <query> [--mode=contains|prefix|regex] --approve',
       'bw-sm ask <preset> --approve',
       'bw-sm ask-pair --project mivia --service klicktipp --approve',
       'bw-sm ask-pair --project mivia --service x --title "..." --info "..." --approve',
@@ -96,7 +97,7 @@ if (!cmd || cmd === 'help' || cmd === '--help' || cmd === '-h') {
     presets: Object.keys(presets).sort(),
     agent_secret_visible: false,
   });
-} else if (cmd === 'exists') {
+} else if (cmd === 'exists' || cmd === 'search') {
   if (!hasApprove(argv)) {
     emit({
       ok: false,
@@ -112,7 +113,11 @@ if (!cmd || cmd === 'help' || cmd === '--help' || cmd === '-h') {
       usage();
     } else {
       const args = [SM_RESOLVE_APPROVAL_FLAG, '--project', project];
-      if (target.startsWith('prefix:')) {
+      if (cmd === 'search') {
+        args.push('--search', target);
+        const mode = argv.find((arg) => arg.startsWith('--mode='));
+        if (mode) args.push('--search-mode', mode.slice('--mode='.length));
+      } else if (target.startsWith('prefix:')) {
         args.push('--prefix', target.slice('prefix:'.length));
       } else {
         args.push('--key', target);
