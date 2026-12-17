@@ -23,8 +23,22 @@ export async function createPlaywrightPageAdapter(options) {
   if (typeof options.origin !== 'string' || typeof options.loginPath !== 'string') {
     throw new BridgeBrowserTargetingError('invalid_request');
   }
-  const origin = new URL(options.origin).origin;
-  const loginUrl = new URL(options.loginPath, `${origin}/`).href;
+  let parsedOrigin;
+  let loginUrl;
+  try {
+    parsedOrigin = new URL(options.origin);
+    loginUrl = new URL(options.loginPath, parsedOrigin.origin).href;
+  } catch {
+    throw new BridgeBrowserTargetingError('invalid_request');
+  }
+  const origin = parsedOrigin.origin;
+  if (parsedOrigin.protocol !== 'http:'
+    || !['127.0.0.1', 'localhost'].includes(parsedOrigin.hostname)
+    || parsedOrigin.username || parsedOrigin.password
+    || parsedOrigin.pathname !== '/' || parsedOrigin.search || parsedOrigin.hash) {
+    throw new BridgeBrowserTargetingError('origin_mismatch');
+  }
+  assertSameOrigin(loginUrl, origin);
   const playwright = options.playwright ?? await importPlaywright();
   const requested = options.browser ?? 'chromium';
   const browserType = pickBrowser(playwright, requested);
@@ -55,6 +69,7 @@ export async function createPlaywrightPageAdapter(options) {
     });
     page = await context.newPage();
     await page.goto(loginUrl, { waitUntil: 'domcontentloaded' });
+    assertSameOrigin(page.url(), origin);
   } catch (error) {
     if (context) await context.close().catch(() => {});
     await browser.close().catch(() => {});
@@ -93,10 +108,13 @@ export async function createPlaywrightPageAdapter(options) {
         void submit.hiddenNames;
         void submit.maxRedirectHops;
         assertSameOrigin(submit.formAction, origin);
+        assertSameOrigin(page.url(), origin);
         const usernameSel = nameSelector(submit.usernameField, false);
         const passwordSel = nameSelector(submit.passwordField, true);
         await page.locator(usernameSel).fill(submit.username);
+        assertSameOrigin(page.url(), origin);
         await page.locator(passwordSel).fill(submit.password);
+        assertSameOrigin(page.url(), origin);
         await clickAuthorizedSubmit(page, submit.submitLabel);
         await page.waitForLoadState('domcontentloaded');
         const url = page.url();
@@ -115,9 +133,7 @@ export async function createPlaywrightPageAdapter(options) {
     async goto(absoluteUrl) {
       try {
         const target = new URL(absoluteUrl);
-        if (target.origin !== origin) {
-          throw new BridgeBrowserTargetingError('origin_mismatch');
-        }
+        assertSameOrigin(target.href, origin);
         await page.goto(target.href, { waitUntil: 'domcontentloaded' });
         const url = page.url();
         assertSameOrigin(url, origin);
@@ -144,6 +160,7 @@ export async function createPlaywrightPageAdapter(options) {
 
     async screenshotPage() {
       try {
+        assertSameOrigin(page.url(), origin);
         if (await passwordFieldsOccupied(page)) {
           throw new BridgeBrowserTargetingError('password_entry_active');
         }
@@ -152,6 +169,7 @@ export async function createPlaywrightPageAdapter(options) {
           fullPage: false,
           animations: 'disabled',
         });
+        assertSameOrigin(page.url(), origin);
         const bytes = Buffer.from(raw);
         if (bytes.length > MAX_SCREENSHOT_BYTES) {
           throw new BridgeBrowserTargetingError('screenshot_too_large');
@@ -169,6 +187,7 @@ export async function createPlaywrightPageAdapter(options) {
     async resetLoginPage() {
       try {
         await page.goto(loginUrl, { waitUntil: 'domcontentloaded' });
+        assertSameOrigin(page.url(), origin);
       } catch (error) {
         if (error instanceof BridgeBrowserTargetingError) throw error;
         throw new BridgeBrowserTargetingError('adapter_failed');
@@ -229,7 +248,7 @@ function assertSameOrigin(url, origin) {
   } catch {
     throw new BridgeBrowserTargetingError('origin_mismatch');
   }
-  if (parsed.origin !== origin) {
+  if (parsed.origin !== origin || parsed.username || parsed.password) {
     throw new BridgeBrowserTargetingError('origin_mismatch');
   }
 }
