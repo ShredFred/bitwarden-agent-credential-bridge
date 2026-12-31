@@ -96,7 +96,7 @@ function runWorker(spawnImpl, launcherFd, requestBytes, cwd, timeoutMs) {
     const timer = setTimeout(() => {
       abortAndWait('worker_timeout');
     }, timeoutMs);
-    timer.unref?.();
+    // The pending verification owns its deadline even when worker handles have closed.
 
     child.stdout.on('data', (chunk) => {
       if (stdout.byteLength + chunk.byteLength > MAX_STDOUT_BYTES) {
@@ -133,15 +133,16 @@ function runWorker(spawnImpl, launcherFd, requestBytes, cwd, timeoutMs) {
     function abortAndWait(code) {
       if (settled || abortCode !== undefined) return;
       abortCode = code;
-      try { child.kill('SIGKILL'); } catch { /* grace timer remains authoritative */ }
+      clearTimeout(timer);
       killGraceTimer = setTimeout(() => finishReject(code), 1000);
-      killGraceTimer.unref?.();
+      try { child.kill('SIGKILL'); } catch { /* grace timer remains authoritative */ }
     }
 
     function finishReject(code) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(killGraceTimer);
       reject(new InheritedLauncherTransferError(code));
     }
   });
