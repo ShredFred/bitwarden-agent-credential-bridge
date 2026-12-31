@@ -212,3 +212,52 @@ test('reject accessors, inherited tricks, invalid limits and extra policy fields
     { code: 'input_invalid' });
   assert.equal(touched, false);
 });
+
+test('role boundaries stay narrow after local policy changes and no vault or control API is exposed', async t => {
+  const mutable = { ...reader, actions: [{ ...read }] };
+  const host = setup(t, { profiles: [mutable] });
+  mutable.actions[0].alias = 'changed';
+  mutable.actions.push(write);
+  mutable.account = 'other';
+  assert.throws(() => host.bind(grant({ actions: ['update'] })), { code: 'action_denied' });
+  const worker = start(host);
+  assert.equal(Object.isFrozen(worker.session), true);
+  assert.deepEqual(Object.keys(worker.session).sort(), ['close', 'list', 'profile', 'project', 'run']);
+  const { boundaries } = host.overview();
+  assert.deepEqual(boundaries.agent, { resolve_secret: false, edit_policy: false, execute: 'session_only' });
+  assert.deepEqual(boundaries.helper, { resolve_secret: false, edit_policy: false, execute: false });
+  assert.equal(boundaries.owner.resolve_secret, 'separate_sm_gate');
+  assert.equal(boundaries.distinct_principal, 'not_verified');
+  assert.equal(await worker.invoke(({ alias, account }) => alias + ':' + account), 'service:reader');
+  assert.throws(() => createActionAccess({
+    profiles: [{ ...reader, project: 'abcdef00-1234-1234-abcd-000000000000' }],
+  }), { code: 'access_invalid' });
+});
+
+test('timeout aborts stalled work and blocks late dispatch after an expired grant', async t => {
+  const host = setup(t, { maxConcurrent: 1 });
+  const short = start(host, { ttlMs: 100 });
+  const next = start(host, { project: 'personal' });
+  let context;
+  const inFlight = short.invoke(ctx => { context = ctx; return never(); });
+  const queued = next.invoke(run);
+  await assert.rejects(inFlight, { code: 'session_expired' });
+  assert.equal(context.signal.aborted, true);
+  assert.throws(context.markDispatched, { code: 'session_expired' });
+  assert.equal(await queued, 'private');
+});
+
+test('project lock keeps uncertain outcomes across log rollover and masks cleanup errors', async t => {
+  const host = setup(t, { auditLimit: 2 });
+  const worker = start(host);
+  const inFlight = worker.invoke(({ markDispatched }) => { markDispatched(); return never(); });
+  await new Promise(resolve => setImmediate(resolve));
+  const sentinel = 'fake-private-' + Math.random();
+  host.onLock('business', async () => { throw new Error(sentinel); });
+  host.lock('business');
+  await assert.rejects(inFlight, { code: 'project_locked' });
+  for (let i = 0; i < 4; i++) assert.throws(() => host.bind(grant()), { code: 'project_locked' });
+  assert.equal(host.audit().length, 2);
+  assert.equal(host.overview().unresolved.length, 1);
+  assert.equal(JSON.stringify(host.overview()).includes(sentinel), false);
+});
