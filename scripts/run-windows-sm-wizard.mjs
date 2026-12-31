@@ -40,6 +40,7 @@ if (process.platform !== 'win32') {
     '-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass',
     '-File', script,
     '-InstallRoot', root,
+    ...(process.argv.includes('--self-test') ? ['-SelfTest'] : []),
   ], {
     cwd: root,
     windowsHide: false,

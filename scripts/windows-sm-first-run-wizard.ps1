@@ -1,5 +1,6 @@
 param(
-    [Parameter(Mandatory = $false)][string]$InstallRoot = ''
+    [Parameter(Mandatory = $false)][string]$InstallRoot = '',
+    [switch]$SelfTest
 )
 
 $ErrorActionPreference = 'Stop'
@@ -50,7 +51,9 @@ $form.Controls.Add($lblMachine)
 $txtMachine = New-Object System.Windows.Forms.TextBox
 $txtMachine.Location = New-Object System.Drawing.Point(140, 56)
 $txtMachine.Size = New-Object System.Drawing.Size(340, 22)
-$hostName = ($env:COMPUTERNAME.ToLower() -replace '[^a-z0-9_-]', '-')
+$hostName = if ($SelfTest) { 'windows-selftest' } else {
+    ([Environment]::MachineName.ToLowerInvariant() -replace '[^a-z0-9_-]', '-')
+}
 $txtMachine.Text = "pc-$hostName"
 $form.Controls.Add($txtMachine)
 
@@ -115,6 +118,14 @@ $btnCancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
 $form.Controls.Add($btnCancel)
 $form.CancelButton = $btnCancel
 
+if ($SelfTest) {
+    # Construct and validate the same controls without showing a prompt or
+    # going through the operational setup command.
+    $valid = $txtToken.UseSystemPasswordChar -and $form.AcceptButton -eq $btnOk -and $form.CancelButton -eq $btnCancel
+    $form.Dispose()
+    if (-not $valid) { Write-Result @{ ok = $false; code = 'wizard_controls_invalid' } 1 }
+    Write-Result @{ ok = $true; controls_checked = $true }
+}
 $result = $form.ShowDialog()
 if ($result -ne [System.Windows.Forms.DialogResult]::OK) {
     Write-Result @{ ok = $false; code = 'cancelled' } 1

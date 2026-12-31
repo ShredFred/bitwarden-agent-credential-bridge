@@ -141,7 +141,71 @@ async function runMacosDialog({ selfTest, machineId, bwsOk, timeoutMs }) {
   }, timeoutMs);
 }
 
-if (process.platform === 'win32') {
+async function wizardSelfTest() {
+  let input;
+  if (process.platform === 'win32') {
+    const script = path.join(root, 'scripts', 'run-windows-sm-wizard.mjs');
+    const dialog = await spawnCaptured(process.execPath, [script, '--self-test'], {
+      cwd: root, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+    }, 30000);
+    if (dialog.code !== 0 || JSON.parse(dialog.stdout).controls_checked !== true) {
+      throw new Error('wizard_controls_invalid');
+    }
+    input = { machineId: 'pc-windows-selftest', token: '0.fake-windows-wizard-self-test==' };
+  } else if (process.platform === 'linux') {
+    input = await collectLinuxWizardAnswers({
+      selfTest: true, machineId: LINUX_WIZARD_SELF_TEST_MACHINE_ID, bwsOk: true,
+    });
+    if (!input.ok || input.token !== LINUX_WIZARD_SELF_TEST_TOKEN) {
+      throw new Error('self_test_token_mismatch');
+    }
+  } else if (process.platform === 'darwin') {
+    const result = await runMacosDialog({
+      selfTest: true, machineId: MACOS_WIZARD_SELF_TEST_MACHINE_ID, bwsOk: true, timeoutMs: 15000,
+    });
+    input = interpretMacosWizardDialog(parseOsascriptJson(result.stdout.trim()));
+    if (result.code !== 0 || !input.ok || input.token !== MACOS_WIZARD_SELF_TEST_TOKEN) {
+      throw new Error('self_test_token_mismatch');
+    }
+  } else {
+    throw new Error('unsupported_platform');
+  }
+
+  // Supplying BOTH paths keeps all platform stores, including Keychain,
+  // outside the test. Use an injected writer on every OS.
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bw-sm-wiz-self-'));
+  const allowPath = path.join(dir, 'sm-machine.allow.json');
+  const tokenPath = path.join(dir, 'sm-machine.token');
+  try {
+    const applied = await applySecretsManagerWizardSetup(input, {
+      allowPath,
+      skipVerify: true,
+      storeToken: (value) => fs.writeFile(tokenPath, value, { flag: 'wx', mode: 0o600 }),
+    });
+    if (await fs.readFile(tokenPath, 'utf8') !== input.token) throw new Error('store_failed');
+    const removed = await uninstallSecretsManagerLocalState({
+      allowPath, tokenPath, machine_id: input.machineId,
+    });
+    if (!applied.setup_complete || !removed.uninstall_complete || !removed.token_store_absent) {
+      throw new Error('self_test_failed');
+    }
+    return {
+      ok: true, self_test: true, setup_complete: true, cleanup_complete: true,
+      token_store_absent: true, machine_id: applied.machine_id,
+      authorization_ready: false, helper_vault_free: true,
+    };
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+}
+
+if (argvHas('--self-test')) {
+  try {
+    emit(await wizardSelfTest());
+  } catch {
+    emit({ ok: false, code: 'wizard_self_test_failed', authorization_ready: false }, 1);
+  }
+} else if (process.platform === 'win32') {
   const windows = path.join(root, 'scripts', 'run-windows-sm-wizard.mjs');
   const child = spawn(process.execPath, [windows, ...process.argv.slice(2)], {
     cwd: root,
@@ -152,165 +216,29 @@ if (process.platform === 'win32') {
     process.exit(code ?? 1);
   });
 } else if (process.platform === 'linux') {
-  if (argvHas('--self-test')) {
-    const interpreted = await collectLinuxWizardAnswers({
-      selfTest: true,
-      machineId: LINUX_WIZARD_SELF_TEST_MACHINE_ID,
-      bwsOk: true,
-    });
-    if (interpreted.ok !== true) {
-      emit({
-        ok: false,
-        code: interpreted.code,
-        authorization_ready: false,
-        helper_vault_free: true,
-      }, 1);
-    } else if (interpreted.token !== LINUX_WIZARD_SELF_TEST_TOKEN) {
-      emit({ ok: false, code: 'self_test_token_mismatch', authorization_ready: false }, 1);
-    } else {
-      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bw-sm-wiz-self-'));
-      const allowPath = path.join(dir, 'sm-machine.allow.json');
-      const tokenPath = path.join(dir, 'sm-machine.token');
-      try {
-        const applied = await applySecretsManagerWizardSetup({
-          machineId: interpreted.machineId,
-          token: interpreted.token,
-          serverUrl: interpreted.serverUrl,
-        }, {
-          allowPath,
-          skipVerify: true,
-          storeToken: async (value) => {
-            await fs.writeFile(tokenPath, value, { encoding: 'utf8', mode: 0o600 });
-          },
-        });
-        const removed = await uninstallSecretsManagerLocalState({
-          allowPath,
-          tokenPath,
-          machine_id: interpreted.machineId,
-        });
-        emit({
-          ok: true,
-          self_test: true,
-          setup_complete: applied.setup_complete === true,
-          cleanup_complete: removed.uninstall_complete === true,
-          machine_id: applied.machine_id,
-          authorization_ready: false,
-          helper_vault_free: true,
-        });
-      } catch (error) {
-        await uninstallSecretsManagerLocalState({
-          allowPath,
-          tokenPath,
-          machine_id: interpreted.machineId,
-        }).catch(() => {});
-        const code = error && typeof error === 'object' && 'code' in error
-          ? String(error.code)
-          : 'self_test_failed';
-        emit({ ok: false, code, authorization_ready: false, helper_vault_free: true }, 1);
-      } finally {
-        await fs.rm(dir, { recursive: true, force: true });
-      }
-    }
-  } else {
-    const bws = await checkBwsAvailable();
-    const interpreted = await collectLinuxWizardAnswers({
-      machineId: machineIdFromArgv(process.argv.slice(2)),
-      bwsOk: bws.bws_available === true,
-      timeoutMs: 3600000,
-    });
-    if (interpreted.ok !== true) {
-      emit({
-        ok: false,
-        code: interpreted.code,
-        authorization_ready: false,
-        helper_vault_free: true,
-      }, 1);
-    } else {
-      await applyFromDialog({
-        ok: true,
-        machine_id: interpreted.machineId,
-        token: interpreted.token,
-        server_url: interpreted.serverUrl,
-      });
-    }
-  }
-} else if (process.platform !== 'darwin') {
-  emit({ ok: false, code: 'unsupported_platform', authorization_ready: false }, 1);
-} else if (argvHas('--self-test')) {
-  replaceStuckMacosWizard();
-  const dialog = await runMacosDialog({
-    selfTest: true,
-    machineId: MACOS_WIZARD_SELF_TEST_MACHINE_ID,
-    bwsOk: true,
-    timeoutMs: 15000,
+  const bws = await checkBwsAvailable();
+  const interpreted = await collectLinuxWizardAnswers({
+    machineId: machineIdFromArgv(process.argv.slice(2)),
+    bwsOk: bws.bws_available === true,
+    timeoutMs: 3600000,
   });
-  const trimmed = dialog.stdout.trim();
-  if (!trimmed) {
-    const scriptError = /execution error/i.test(dialog.stderr);
+  if (interpreted.ok !== true) {
     emit({
       ok: false,
-      code: scriptError ? 'wizard_script_error' : (
-        dialog.code === 0 ? 'empty_wizard_output' : 'wizard_failed'
-      ),
+      code: interpreted.code,
       authorization_ready: false,
       helper_vault_free: true,
     }, 1);
   } else {
-    let parsed;
-    try {
-      parsed = parseOsascriptJson(trimmed);
-    } catch {
-      emit({ ok: false, code: 'wizard_output_invalid', authorization_ready: false }, 1);
-      parsed = null;
-    }
-    if (parsed) {
-      const interpreted = interpretMacosWizardDialog(parsed);
-      if (interpreted.ok !== true) {
-        emit({
-          ok: false,
-          code: interpreted.code,
-          authorization_ready: false,
-          helper_vault_free: true,
-        }, 1);
-      } else if (interpreted.token !== MACOS_WIZARD_SELF_TEST_TOKEN) {
-        emit({ ok: false, code: 'self_test_token_mismatch', authorization_ready: false }, 1);
-      } else {
-        const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bw-sm-wiz-self-'));
-        const allowPath = path.join(dir, 'sm-machine.allow.json');
-        try {
-          const applied = await applySecretsManagerWizardSetup({
-            machineId: interpreted.machineId,
-            token: interpreted.token,
-            serverUrl: interpreted.serverUrl,
-          }, { allowPath, skipVerify: true });
-          const removed = await uninstallSecretsManagerLocalState({
-            allowPath,
-            machine_id: interpreted.machineId,
-          });
-          emit({
-            ok: true,
-            self_test: true,
-            setup_complete: applied.setup_complete === true,
-            cleanup_complete: removed.uninstall_complete === true,
-            machine_id: applied.machine_id,
-            authorization_ready: false,
-            helper_vault_free: true,
-          });
-        } catch (error) {
-          await uninstallSecretsManagerLocalState({
-            allowPath,
-            machine_id: interpreted.machineId,
-          }).catch(() => {});
-          const code = error && typeof error === 'object' && 'code' in error
-            ? String(error.code)
-            : 'self_test_failed';
-          emit({ ok: false, code, authorization_ready: false, helper_vault_free: true }, 1);
-        } finally {
-          await fs.rm(dir, { recursive: true, force: true });
-        }
-      }
-    }
+    await applyFromDialog({
+      ok: true,
+      machine_id: interpreted.machineId,
+      token: interpreted.token,
+      server_url: interpreted.serverUrl,
+    });
   }
+} else if (process.platform !== 'darwin') {
+  emit({ ok: false, code: 'unsupported_platform', authorization_ready: false }, 1);
 } else {
   replaceStuckMacosWizard();
   const bws = await checkBwsAvailable();
