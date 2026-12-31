@@ -17,7 +17,7 @@ import {
 import { absentOperationalAuthorizationForPlatform } from '../src/platform-operational-authorization.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-const bindingsPath = process.argv[2] ?? 'samples/operational/bindings.json';
+const bindingsPath = process.argv.slice(2).find(a => !a.startsWith('--')) ?? 'samples/operational/bindings.json';
 
 function emit(payload) {
   process.stdout.write(`${JSON.stringify(payload)}\n`);
@@ -45,7 +45,12 @@ process.once('SIGTERM', () => {
 
 try {
   const bindings = await loadOperationalBindingsFile(root, bindingsPath);
+  const aliases = process.argv.slice(2).filter(a => a.startsWith('--alias=')).map(a => a.slice(8));
+  if (process.argv.slice(2).some(a => a.startsWith('--') && !a.startsWith('--alias='))) {
+    throw new OperationalBridgeError('invalid_selection');
+  }
   bridge = await startOperationalBridge({
+    aliases: aliases.length ? aliases : undefined,
     repoRoot: root,
     bindings,
   });
@@ -54,13 +59,11 @@ try {
   emit({
     ok: allOk,
     profile: bridge.profile,
-    services: bridge.services.map((s) => ({
-      alias: s.alias,
-      credential_class: s.credential_class,
-      runtime: s.runtime,
-      baseUrl: s.baseUrl,
-      ...(s.replayUrl ? { replayUrl: s.replayUrl } : {}),
-    })),
+    services: bridge.services,
+    target_mode: bridge.target_mode,
+    last_external_contact: bridge.last_external_contact,
+    credential_source: bridge.credential_source,
+    isolation: bridge.isolation,
     discoveryUrl: bridge.discoveryUrl,
     smoke,
     harness_ready: bridge.harness_ready === true && allOk,

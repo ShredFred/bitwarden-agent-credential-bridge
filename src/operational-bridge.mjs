@@ -1,3 +1,4 @@
+import { serviceContracts } from './action-catalog.mjs';
 import { readFile } from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
@@ -230,6 +231,25 @@ function validateSmOperationalBindings(obj) {
   };
 }
 
+// Empty or ambiguous selections must fail before any resolution or bind.
+export function selectOperationalBindings(raw, aliases) {
+  const table = validateOperationalBindings(raw);
+  if (!Array.isArray(aliases) || aliases.length < 1 || aliases.length > table.bindings.length ||
+      new Set(aliases).size !== aliases.length) throw new OperationalBridgeError('invalid_selection');
+  const bindings = table.bindings.filter(b => aliases.includes(b.alias));
+  if (bindings.length !== aliases.length) throw new OperationalBridgeError('unknown_alias');
+  return { ...table, bindings };
+}
+
+function simulationStatus(smMode) {
+  return {
+    credential_source: smMode ? 'secrets_manager' : 'synthetic',
+    target_mode: 'loopback_simulation',
+    last_external_contact: null,
+    isolation: 'same_user',
+  };
+}
+
 /**
  * Start an in-process multi-service operational bridge using fake vault secrets.
  * Foreground only: caller must retain the handle and call close(). No PID files.
@@ -258,13 +278,17 @@ function validateSmOperationalBindings(obj) {
  *     peerEvidence: object,
  *   } | null,
  *   discoveryBind?: string,
+ *   aliases?: string[],
  * }} options
  */
 export async function startOperationalBridge(options) {
   if (typeof options.repoRoot !== 'string' || options.repoRoot.length < 1) {
     throw new OperationalBridgeError('invalid_repo_root');
   }
-  const table = validateOperationalBindings(options.bindings);
+  const table = options.aliases === undefined
+    ? validateOperationalBindings(options.bindings)
+    : selectOperationalBindings(options.bindings, options.aliases);
+  if (options.isolated) throw new OperationalBridgeError('isolation_unavailable');
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
   const platform = options.platform ?? process.platform;
   const smMode = table.profile === 'operational_sm_same_user';
@@ -309,6 +333,11 @@ export async function startOperationalBridge(options) {
   }
   const secrets = smMode ? null : resolveFakeVaultSecrets(aliasMap);
 
+  const status = simulationStatus(smMode);
+  const register = (policy, service) => {
+    services.push({ ...service, ...status, contracts: serviceContracts(service, policy) });
+  };
+
   let cleaning = false;
   const cleanup = async () => {
     if (cleaning) return;
@@ -324,6 +353,7 @@ export async function startOperationalBridge(options) {
   };
 
   try {
+    const policies = new Map();
     for (const binding of table.bindings) {
       const policyPath = path.join(options.repoRoot, binding.policy);
       const rawPolicy = await loadPolicy(policyPath);
@@ -331,6 +361,10 @@ export async function startOperationalBridge(options) {
       if (policy.credential_class !== binding.credential_class) {
         throw new OperationalBridgeError('binding_class_mismatch');
       }
+      policies.set(binding.alias, policy);
+    }
+    for (const binding of table.bindings) {
+      const policy = policies.get(binding.alias);
       const selected = smMode
         ? await options.resolveSecret(binding)
         : selectFakeVaultSecret(secrets, binding.alias);
@@ -361,7 +395,7 @@ export async function startOperationalBridge(options) {
           fetchImpl,
         });
         resources.push({ kind: 'browser_broker', close: () => broker.close() });
-        services.push({
+        register(policy, {
           alias: binding.alias,
           credential_class: binding.credential_class,
           runtime: 'browser_session',
@@ -391,7 +425,7 @@ export async function startOperationalBridge(options) {
           },
         });
         resources.push({ kind: 'ssh_broker', close: () => broker.close() });
-        services.push({
+        register(policy, {
           alias: binding.alias,
           credential_class: binding.credential_class,
           runtime: 'ssh_session',
@@ -420,7 +454,7 @@ export async function startOperationalBridge(options) {
           },
         });
         resources.push({ kind: 'ftp_broker', close: () => broker.close() });
-        services.push({
+        register(policy, {
           alias: binding.alias,
           credential_class: binding.credential_class,
           runtime: 'ftp_session',
@@ -487,7 +521,7 @@ export async function startOperationalBridge(options) {
           fetchImpl,
         });
       resources.push({ kind: 'http_broker', close: () => broker.close() });
-      services.push({
+      register(policy, {
         alias: binding.alias,
         credential_class: binding.credential_class,
         runtime: 'http_broker',
@@ -524,6 +558,7 @@ export async function startOperationalBridge(options) {
 
   return Object.freeze({
     profile: table.profile,
+    ...status,
     services: Object.freeze(services.map((s) => Object.freeze({ ...s }))),
     discoveryUrl: discoveryUrl.baseUrl,
     harness_ready: true,
@@ -612,6 +647,7 @@ function startOperationalDiscovery(options) {
       writeDiscoveryJson(res, {
         ok: true,
         profile: options.profile,
+        ...simulationStatus(options.secretsManagerMode),
         harness_ready: true,
         secrets_manager_mode: options.secretsManagerMode,
         authorization_ready: options.authorizationReady,
@@ -624,10 +660,13 @@ function startOperationalDiscovery(options) {
       writeDiscoveryJson(res, {
         ok: true,
         profile: options.profile,
+        ...simulationStatus(options.secretsManagerMode),
         authorization_ready: options.authorizationReady,
         helper_vault_free: options.helperVaultFree,
         cookie_export_forbidden: true,
         services: options.services.map((service) => ({
+          ...simulationStatus(options.secretsManagerMode),
+          contracts: service.contracts,
           alias: service.alias,
           credential_class: service.credential_class,
           runtime: service.runtime,
