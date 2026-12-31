@@ -43,7 +43,7 @@ if (process.platform !== 'win32') {
     ...(process.argv.includes('--self-test') ? ['-SelfTest'] : []),
   ], {
     cwd: root,
-    windowsHide: false,
+    windowsHide: process.argv.includes('--self-test'),
     stdio: ['ignore', 'pipe', 'pipe'],
     env,
   });
