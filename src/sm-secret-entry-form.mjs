@@ -54,22 +54,26 @@ function isPlainObject(value) {
 /**
  * Normalize and validate an agent-supplied form object.
  * @param {unknown} raw
+ * @param {{alias:string,prefix:string}} [profile] resolved locally, never from form JSON
  * @returns {SmSecretEntryForm}
  */
-export function parseSmSecretEntryForm(raw) {
+export function parseSmSecretEntryForm(raw, profile) {
   if (!isPlainObject(raw)) {
     throw new SmSecretEntryFormError('form_not_object');
   }
   if (raw.version !== 1) {
     throw new SmSecretEntryFormError('unsupported_version');
   }
-  if (typeof raw.project !== 'string' || !PROJECT_ALIASES.has(raw.project)) {
+  if (typeof raw.project !== 'string' || (!PROJECT_ALIASES.has(raw.project) && !profile)) {
     throw new SmSecretEntryFormError('invalid_project');
   }
   const project =
     raw.project === 'private_hq' || raw.project === 'privatehq'
       ? 'private-hq'
       : raw.project;
+  if (profile && (profile.alias !== project || !profile.prefix)) {
+    throw new SmSecretEntryFormError('invalid_project');
+  }
   if (typeof raw.title !== 'string' || raw.title.trim().length < 1 || raw.title.length > MAX_TITLE) {
     throw new SmSecretEntryFormError('invalid_title');
   }
@@ -90,10 +94,14 @@ export function parseSmSecretEntryForm(raw) {
     if (typeof entry.sm_key !== 'string' || !SECRET_KEY.test(entry.sm_key)) {
       throw new SmSecretEntryFormError('invalid_sm_key');
     }
-    if (seen.has(entry.sm_key)) {
+    if (profile && !PROJECT_ALIASES.has(project) && !entry.sm_key.startsWith(profile.prefix + '_')) {
+      throw new SmSecretEntryFormError('invalid_sm_key');
+    }
+    // PowerShell hashtables are case-insensitive.
+    if (seen.has(entry.sm_key.toLowerCase())) {
       throw new SmSecretEntryFormError('duplicate_sm_key');
     }
-    seen.add(entry.sm_key);
+    seen.add(entry.sm_key.toLowerCase());
     if (typeof entry.label !== 'string' || entry.label.trim().length < 1 || entry.label.length > MAX_LABEL) {
       throw new SmSecretEntryFormError('invalid_label');
     }
@@ -184,7 +192,7 @@ export function validateSmSecretEntryValues(form, values) {
     if (value.length === 0 && !field.required) {
       continue;
     }
-    if (value.length < field.min_length || value.length > field.max_length) {
+    if ((field.required && !value.length) || value.length < field.min_length || value.length > field.max_length) {
       return { ok: false, code: 'invalid_value_length', sm_key: field.sm_key };
     }
   }

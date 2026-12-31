@@ -1,11 +1,11 @@
 # Windows WinForms secret-entry dialog for agent-callable SM writes.
-# Reads a value-free form JSON file. Writes secrets via live:sm-write stdin.
+# Reads a value-free form over stdin. Writes secrets via live:sm-write stdin.
 # Emits only value-free JSON on stdout. Never prints secret values.
 # Visual theme: warm paper vault ledger. Source is ASCII-only (no mojibake).
 param(
-  [Parameter(Mandatory = $true)][string]$FormPath,
-  [Parameter(Mandatory = $true)][string]$BridgeRoot,
-  [Parameter(Mandatory = $true)][string]$WriteApprovalFlag
+  [Parameter(Mandatory = $true)][string]$WriteApprovalFlag,
+  [Parameter(Mandatory = $true)][string]$NodePath,
+  [Parameter(Mandatory = $true)][long]$DeadlineMs
 )
 
 $ErrorActionPreference = 'Stop'
@@ -249,16 +249,18 @@ $fontMono  = New-Object System.Drawing.Font('Consolas', 8.5)
 $fontIcon  = $null
 try { $fontIcon = New-Object System.Drawing.Font('Segoe MDL2 Assets', 13) } catch { $fontIcon = $null }
 
-if (-not (Test-Path -LiteralPath $FormPath)) {
-  Write-Result @{ ok = $false; code = 'form_path_absent' } 1
+if ($WriteApprovalFlag -cne '--i-approve-secrets-manager-machine-write' -or -not [Console]::IsInputRedirected) {
+  Write-Result @{ ok = $false; code = 'approval_flag_required' } 1
 }
+$BridgeRoot = Split-Path -Parent $PSScriptRoot
 
-$node = Get-Command node -ErrorAction SilentlyContinue
-if ($null -eq $node) {
+if (-not [IO.Path]::IsPathRooted($NodePath) -or [IO.Path]::GetFileName($NodePath) -ine 'node.exe' -or
+    -not (Test-Path -LiteralPath $NodePath -PathType Leaf)) {
   Write-Result @{ ok = $false; code = 'node_missing' } 1
 }
 
-$formRaw = Get-Content -LiteralPath $FormPath -Raw -Encoding UTF8
+[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
+$formRaw = [Console]::In.ReadToEnd()
 $formObj = $formRaw | ConvertFrom-Json
 if ($null -eq $formObj -or $null -eq $formObj.fields) {
   Write-Result @{ ok = $false; code = 'form_parse_failed' } 1
@@ -274,9 +276,15 @@ if (-not (Test-Path -LiteralPath $writeScript)) {
   Write-Result @{ ok = $false; code = 'write_script_absent' } 1
 }
 
-$localBws = Join-Path $env:LOCALAPPDATA 'Programs\Bitwarden'
-if (Test-Path -LiteralPath $localBws) {
-  $env:Path = "$localBws;$env:Path"
+if ([string]$formObj.projectId -cnotmatch '^[a-f0-9-]{36}$' -or [string]$formObj.project -cnotmatch '^[a-z][a-z0-9_-]{1,31}$') {
+  Write-Result @{ ok = $false; code = 'invalid_project' } 1
+}
+foreach ($f in $fields) {
+  if ([string]$f.sm_key -cnotmatch '^[a-zA-Z][a-zA-Z0-9_.-]{0,127}$' -or
+      $f.action -cnotin @('create','update') -or
+      ($f.action -ceq 'update' -and [string]$f.revision -cnotmatch '^[a-f0-9]{64}$')) {
+    Write-Result @{ ok = $false; code = 'invalid_form' } 1
+  }
 }
 
 $formWidth = 580
@@ -420,7 +428,7 @@ foreach ($field in $fields) {
   $req = if ($field.required -eq $true) { '' } else { '  (optional)' }
   $lbl = New-Object System.Windows.Forms.Label
   $lbl.Location = New-Object System.Drawing.Point($innerLeft, $cy)
-  $lbl.Size = New-Object System.Drawing.Size(($innerWidth - 88), 22)
+  $lbl.Size = New-Object System.Drawing.Size(($innerWidth - 230), 22)
   $lbl.Font = $fontLabel
   $lbl.ForeColor = $cInk
   $lbl.BackColor = $cCard
@@ -429,9 +437,9 @@ foreach ($field in $fields) {
   $card.Controls.Add($lbl)
 
   if ($isSecret) {
-    $badge = New-Chip -Text 'Secret' -Fore $cSecret -Back $cSecretBg -Border $cSecretLine
+    $badge = New-Chip -Text ([string]$field.preview) -Fore $cSecret -Back $cSecretBg -Border $cSecretLine
   } else {
-    $badge = New-Chip -Text 'Public' -Fore $cPublic -Back $cPublicBg -Border $cPublicLine
+    $badge = New-Chip -Text ([string]$field.preview) -Fore $cPublic -Back $cPublicBg -Border $cPublicLine
   }
   $badge.Location = New-Object System.Drawing.Point(($cardWidth - $innerPad - $badge.Width), $cy)
   $card.Controls.Add($badge)
@@ -459,7 +467,7 @@ foreach ($field in $fields) {
     $cy += ($hintH + 8)
   }
 
-  $isPassword = ([string]$field.kind -eq 'password')
+  $isPassword = $isSecret
   $inputHost = New-Object BwRoundPanel
   $inputHost.Location = New-Object System.Drawing.Point($innerLeft, $cy)
   $inputHost.Size = New-Object System.Drawing.Size($innerWidth, 42)
@@ -601,171 +609,184 @@ function Clear-SecretBoxes {
 
 function Set-DialogBusy([bool]$Busy) {
   $btnOk.Enabled = -not $Busy
-  $btnCancel.Enabled = -not $Busy
+  $fieldsHost.Enabled = -not $Busy
   foreach ($key in @($inputBoxes.Keys)) {
     $inputBoxes[$key].Box.Enabled = -not $Busy
   }
 }
 
-$script:SaveOk = $false
+$script:Saving = $false
+$script:StopRequested = $false
 $script:WriteReport = $null
+$script:Active = $null
+$script:Queue = @()
+$script:Actions = @{}
+$script:Unknown = @()
+$script:Timings = @()
+$script:Public = @{}
+$script:Next = 0
+$script:Opened = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+$timer = New-Object System.Windows.Forms.Timer
+$timer.Interval = 80
 
-$btnOk.Add_Click({
+function Complete-Save([string]$Code) {
+  $timer.Stop()
+  $script:Saving = $false
+  if ($null -ne $script:Active) {
+    try { if (-not $script:Active.HasExited) { $script:Active.Kill() } } catch { }
+    $script:Active.Dispose()
+    $script:Active = $null
+  }
+  $ok = $Code -eq 'saved'
+  $script:WriteReport = @{
+    ok = $ok
+    cancelled = ($Code -eq 'cancelled')
+    code = $Code
+    actions = $script:Actions
+    unknown = $script:Unknown
+    timings = $script:Timings
+    public_values = $(if ($ok) { $script:Public } else { @{} })
+  }
+  Clear-SecretBoxes
+  $btnCancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+  $btnCancel.Text = 'Close'
+  $btnCancel.Enabled = $true
+  $btnOk.Visible = $false
   $status.ForeColor = $cDanger
-  $status.Text = ''
-  $values = @{}
-  foreach ($key in @($inputBoxes.Keys)) {
-    $meta = $inputBoxes[$key]
-    $field = $meta.Field
-    $text = [string]$meta.Box.Text
-    $required = ($field.required -eq $true)
-    $minLen = if ($null -ne $field.min_length) { [int]$field.min_length } else { if ($required) { 1 } else { 0 } }
-    $maxLen = if ($null -ne $field.max_length) { [int]$field.max_length } else { 4096 }
-    if ($required -and $text.Length -lt 1) {
-      $status.Text = ('Required: ' + [string]$field.label)
-      $meta.Box.Focus()
-      return
-    }
-    if ($text.Length -gt 0 -and ($text.Length -lt $minLen -or $text.Length -gt $maxLen)) {
-      $status.Text = ('Invalid length: ' + [string]$field.label)
-      $meta.Box.Focus()
-      return
-    }
-    if ($text.Length -gt 0) {
-      $values[$key] = $text
-    }
-  }
-
-  if ($values.Count -lt 1) {
-    $status.Text = 'Nothing to save.'
-    return
-  }
-
-  Set-DialogBusy $true
-  $status.ForeColor = $cMuted
-  $status.Text = 'Saving...'
-
-  $written = New-Object System.Collections.Generic.List[string]
-  $actions = @{}
-  try {
-    foreach ($key in @($values.Keys)) {
-      $psi = New-Object System.Diagnostics.ProcessStartInfo
-      $psi.FileName = $node.Source
-      $psi.Arguments = "`"$writeScript`" $WriteApprovalFlag --project `"$($formObj.project)`" --key `"$key`""
-      $psi.WorkingDirectory = $BridgeRoot
-      $psi.RedirectStandardInput = $true
-      $psi.RedirectStandardOutput = $true
-      $psi.RedirectStandardError = $true
-      $psi.UseShellExecute = $false
-      $psi.CreateNoWindow = $true
-      if (Test-Path -LiteralPath $localBws) {
-        $psi.EnvironmentVariables['Path'] = "$localBws;$env:Path"
-      }
-
-      $proc = New-Object System.Diagnostics.Process
-      $proc.StartInfo = $psi
-      [void]$proc.Start()
-      # Raw UTF-8 bytes without BOM: StandardInput.Write would encode with the
-      # console input encoding and prepend a BOM that ends up inside the secret.
-      $valueBytes = [System.Text.UTF8Encoding]::new($false).GetBytes([string]$values[$key])
-      $proc.StandardInput.BaseStream.Write($valueBytes, 0, $valueBytes.Length)
-      $proc.StandardInput.BaseStream.Flush()
-      $proc.StandardInput.Close()
-      $stdout = $proc.StandardOutput.ReadToEnd()
-      $null = $proc.StandardError.ReadToEnd()
-      if (-not $proc.WaitForExit(90000)) {
-        try { $proc.Kill() } catch { }
-        throw 'write_timeout'
-      }
-      if ($proc.ExitCode -ne 0) {
-        $code = 'write_failed'
-        try {
-          $parsed = $stdout | ConvertFrom-Json
-          if ($null -ne $parsed.code) { $code = [string]$parsed.code }
-        } catch { }
-        throw $code
-      }
-      $action = 'written'
-      try {
-        $parsed = $stdout | ConvertFrom-Json
-        if ($null -ne $parsed.action) { $action = [string]$parsed.action }
-      } catch { }
-      $written.Add($key) | Out-Null
-      $actions[$key] = $action
-    }
-
-    $publicValues = @{}
-    foreach ($key in @($values.Keys)) {
-      $meta = $inputBoxes[$key]
-      if ($null -eq $meta) { continue }
-      $field = $meta.Field
-      $isSecret = $true
-      if ($null -ne $field.PSObject.Properties['secret']) {
-        $isSecret = [bool]$field.secret
-      } elseif ([string]$field.kind -eq 'text') {
-        $isSecret = $false
-      }
-      if (-not $isSecret) {
-        $publicValues[$key] = [string]$values[$key]
-      }
-    }
-
-    $script:SaveOk = $true
-    $script:WriteReport = @{
-      ok = $true
-      cancelled = $false
-      project = [string]$formObj.project
-      title = [string]$formObj.title
-      written = @($written)
-      actions = $actions
-      public_values = $publicValues
-      secret_keys = @($written | Where-Object { -not $publicValues.ContainsKey($_) })
-      field_count = $fields.Count
-      live_secret_written = $true
-      authorization_ready = $false
-      helper_vault_free = $true
-      agent_secret_visible = $false
-      env_inject_forbidden = $true
-    }
+  if ($ok) {
     $ui.DialogResult = [System.Windows.Forms.DialogResult]::OK
     $ui.Close()
+    return
   }
-  catch {
-    $status.ForeColor = $cDanger
-    $status.Text = ('Could not save (' + $_.Exception.Message + ')')
-    Set-DialogBusy $false
-  }
-  finally {
-    foreach ($k in @($values.Keys)) { $values[$k] = $null }
-    Clear-SecretBoxes
-    [GC]::Collect()
+  $open = $script:Queue.Count - $script:Actions.Count - $script:Unknown.Count
+  $status.Height = 75
+  $status.Text = ("Saved {0} | Open {1} | Unknown {2}" -f $script:Actions.Count, $open, $script:Unknown.Count) +
+    [Environment]::NewLine + 'Check status before trying again.'
+}
+
+function Request-SaveStop {
+  if (-not $script:Saving) { return }
+  $script:StopRequested = $true
+  $btnCancel.Enabled = $false
+  $status.Text = 'Stopping after the active field...'
+}
+
+$ui.Add_FormClosing({
+  param($sender, $eventArgs)
+  if ($script:Saving) {
+    $eventArgs.Cancel = $true
+    Request-SaveStop
   }
 })
+$btnCancel.Add_Click({ Request-SaveStop })
 
-$result = $ui.ShowDialog()
+function Start-NextWrite {
+  if ($script:Next -ge $script:Queue.Count) { Complete-Save 'saved'; return }
+  if ($script:StopRequested) { Complete-Save 'cancelled'; return }
+  if ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge $DeadlineMs) { Complete-Save 'write_timeout'; return }
+
+  $field = $script:Queue[$script:Next]
+  $key = [string]$field.sm_key
+  $status.Text = "Saving $($script:Next + 1) of $($script:Queue.Count)" + [Environment]::NewLine + $key
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $NodePath
+  $guard = if ($field.action -ceq 'create') { '--create-only' } else { "--expected-revision $($field.revision)" }
+  $psi.Arguments = '"{0}" {1} --project "{2}" --key "{3}" {4} --deadline-ms {5} --expected-project {6}' -f $writeScript, $WriteApprovalFlag, $formObj.project, $key, $guard, $DeadlineMs, $formObj.projectId
+  $psi.WorkingDirectory = $BridgeRoot
+  $psi.RedirectStandardInput = $true
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $psi.StandardOutputEncoding = [System.Text.UTF8Encoding]::new($false)
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+  $proc = New-Object System.Diagnostics.Process
+  $proc.StartInfo = $psi
+  [void]$proc.Start()
+  $script:Active = $proc
+
+  # Treat every active write as unknown until we receive a typed result.
+  $script:Unknown = @($key)
+  $script:OutTask = $proc.StandardOutput.ReadToEndAsync()
+  $script:ErrTask = $proc.StandardError.ReadToEndAsync()
+  $value = $inputBoxes[$key].Box.Text
+  if (-not $field.secret) { $script:Public[$key] = $value }
+  $bytes = [System.Text.UTF8Encoding]::new($false).GetBytes($value)
+  $script:InputTask = $proc.StandardInput.BaseStream.WriteAsync($bytes, 0, $bytes.Length)
+  $inputBoxes[$key].Box.Text = ''
+}
+
+function Update-Save {
+  if ($null -eq $script:Active) { Start-NextWrite; return }
+  $proc = $script:Active
+  if ($null -ne $script:InputTask -and $script:InputTask.IsCompleted) {
+    if ($script:InputTask.IsFaulted) { Complete-Save 'write_unknown'; return }
+    $proc.StandardInput.Close()
+    $script:InputTask = $null
+  }
+  if (-not ($proc.HasExited -and $script:OutTask.IsCompleted -and $script:ErrTask.IsCompleted)) {
+    if ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -gt ($DeadlineMs + 500)) {
+      Complete-Save 'write_timeout'
+    }
+    return
+  }
+  $raw = $script:OutTask.Result
+  if ($raw.Length -gt 16384) { Complete-Save 'write_unknown'; return }
+  $report = $raw | ConvertFrom-Json
+  $script:Timings += @($report.timings)
+  $field = $script:Queue[$script:Next]
+  $key = [string]$field.sm_key
+  if ($proc.ExitCode -ne 0 -or $report.ok -ne $true) {
+    if ($report.outcome -ceq 'not_written') { $script:Unknown = @() }
+    Complete-Save 'write_failed'
+    return
+  }
+  $expected = if ($field.action -ceq 'create') { 'created' } else { 'updated' }
+  if ($report.action -cne $expected -or $report.outcome -cne 'written' -or $report.live_secret_written -ne $true) {
+    Complete-Save 'write_unknown'
+    return
+  }
+  $script:Unknown = @()
+  $script:Actions[$key] = $expected
+  $script:Next++
+  $proc.Dispose()
+  $script:Active = $null
+  # Return to the message pump before the next field, so Cancel wins.
+}
+
+$timer.Add_Tick({
+  try { Update-Save } catch { Complete-Save 'write_unknown' }
+})
+
+$btnOk.Add_Click({
+  if ($script:Saving -or $null -ne $script:WriteReport) { return }
+  $status.ForeColor = $cDanger
+  $script:Queue = @()
+  foreach ($field in $fields) {
+    $key = [string]$field.sm_key
+    $box = $inputBoxes[$key].Box
+    $length = $box.Text.Length
+    if ($length -eq 0 -and -not $field.required) { continue }
+    if ($length -eq 0 -or $length -lt $field.min_length -or $length -gt $field.max_length) {
+      $status.Text = ('Check value length for ' + $key)
+      [void]$box.Focus()
+      return
+    }
+    $script:Queue += $field
+  }
+  if (-not $script:Queue.Count) { $status.Text = 'Nothing to save.'; return }
+  $script:Timings += @{ phase = 'dialog'; ms = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - $script:Opened; outcome = 'ok' }
+  $script:Saving = $true
+  $btnCancel.DialogResult = [System.Windows.Forms.DialogResult]::None
+  $btnCancel.Text = 'Stop'
+  Set-DialogBusy $true
+  $status.ForeColor = $cMuted
+  $status.Text = 'Preparing to save...'
+  $timer.Start()
+})
+
+[void]$ui.ShowDialog()
+$timer.Dispose()
 Clear-SecretBoxes
-[GC]::Collect()
-
-if ($script:SaveOk -eq $true -and $null -ne $script:WriteReport) {
-  Write-Result $script:WriteReport 0
-}
-
-if ($result -eq [System.Windows.Forms.DialogResult]::Cancel -or $result -eq [System.Windows.Forms.DialogResult]::None) {
-  Write-Result @{
-    ok = $false
-    cancelled = $true
-    code = 'cancelled'
-    authorization_ready = $false
-    helper_vault_free = $true
-    agent_secret_visible = $false
-  } 1
-}
-
-Write-Result @{
-  ok = $false
-  cancelled = $false
-  code = 'dialog_failed'
-  authorization_ready = $false
-  helper_vault_free = $true
-  agent_secret_visible = $false
-} 1
+$ui.Dispose()
+if ($null -ne $script:WriteReport) { Write-Result $script:WriteReport }
+Write-Result @{ ok = $false; cancelled = $true; code = 'cancelled' }
