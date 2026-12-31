@@ -18,7 +18,7 @@ function fixture() {
   const machine = generateFakeSentinel();
   const projectId = randomUUID();
   const local = { alias: 'github-pilot', prefix: 'github_pilot', mode: 'read', projectId };
-  const allow = { allowed_project_ids: [projectId] };
+  const allow = { machine_id: 'demo', allowed_project_ids: [projectId] };
   const evidence = { sm_preflight_passed: true };
   const message = { resources: { core: { ...quota, extra: generateFakeSentinel() } }, private: machine };
   const response = { statusCode: 200, complete: true, headers: { 'content-type': 'application/json; charset=utf-8' } };
@@ -97,6 +97,8 @@ test('ambiguous accounts, bad profiles, declined prompts and mismatched token fa
     f => { f.allow.allowed_project_ids.push(randomUUID()); },
     f => { f.deps.confirm = async () => false; },
     f => { f.deps.confirm = async () => { f.local.projectId = randomUUID(); return true; }; },
+    f => { f.deps.confirm = async () => { f.allow.machine_id = 'different'; return true; }; },
+    f => { f.deps.confirm = async () => { f.allow.server_url = 'https://other.invalid'; return true; }; },
     f => { f.evidence.sm_preflight_passed = false; },
     f => { f.deps.fetchValue = async () => generateFakeSentinel(); },
     f => { f.deps.fetchValue = async () => { throw new Error(f.credential); }; },
