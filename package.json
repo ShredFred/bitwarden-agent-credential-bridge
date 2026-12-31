@@ -137,5 +137,8 @@
     "preflight:bootstrap": "node scripts/preflight-bootstrap.mjs",
     "start:api": "node src/run-fake-api.js",
     "start:demo": "node src/run-demo.js"
+  },
+  "dependencies": {
+    "@bitwarden/sdk-napi": "1.0.0"
   }
 }
