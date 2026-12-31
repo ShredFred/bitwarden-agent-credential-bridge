@@ -54,6 +54,9 @@ function makeStubPlaywright(origin) {
   const cookieStore = [];
   const fills = [];
   let passwordValue = '';
+  let dispatch;
+  const frame = { url: () => url };
+  const events = new Set();
   const png = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwADhQGAWjR9awAAAABJRU5ErkJggg==',
     'base64',
@@ -66,13 +69,25 @@ function makeStubPlaywright(origin) {
         if (String(selector).includes('password')) passwordValue = value;
       },
       click: async () => {
-        passwordValue = '';
-        url = `${origin}/home`;
-        html = HOME_HTML;
-        cookieStore.splice(0, cookieStore.length, {
-          name: 'fake_session',
-          value: 'sessiontoken_abcdefghijk',
-        });
+        // WebKit can resolve the click before delivering the navigation.
+        setImmediate(() => void dispatch({
+          request: () => ({
+            method: () => 'POST', url: () => origin + '/login',
+            frame: () => frame, isNavigationRequest: () => true,
+          }),
+          fetch: async () => ({
+            status: () => 303, headers: () => ({ location: '/home' }), dispose: async () => {},
+          }),
+          abort: async () => { stub.aborted = true; },
+          fulfill: async () => {
+            cookieStore.splice(0, cookieStore.length, {
+              name: 'fake_session',
+              value: 'sessiontoken_abcdefghijk',
+            });
+            passwordValue = '';
+            setImmediate(() => { for (const listener of events) listener(frame); });
+          },
+        }));
       },
       evaluateAll: async (cb) => cb([{ value: passwordValue }]),
       count: async () => stub.missingMask && selector === 'span[data-bridge-mask]' ? 0 : 1,
@@ -92,6 +107,9 @@ function makeStubPlaywright(origin) {
   }
 
   const page = {
+    mainFrame: () => frame,
+    on: (event, listener) => { if (event === 'framenavigated') events.add(listener); },
+    off: (event, listener) => { if (event === 'framenavigated') events.delete(listener); },
     url: () => url,
     content: async () => html,
     goto: async (next) => {
@@ -120,7 +138,8 @@ function makeStubPlaywright(origin) {
         stub.launchOptions = opts;
         return {
           newContext: async () => ({
-            newPage: async () => page, route: async () => {}, routeWebSocket: async () => {}, on: () => {},
+            newPage: async () => page, route: async (_, callback) => { dispatch = callback; },
+            routeWebSocket: async () => {}, on: () => {},
             cookies: async () => cookieStore.map((cookie) => ({ ...cookie })),
             close: async () => {},
           }),
