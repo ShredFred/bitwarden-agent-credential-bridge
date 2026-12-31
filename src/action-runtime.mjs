@@ -62,14 +62,20 @@ export function createActionRuntime({ session, caller, project, simulate = simul
       if (!policy) return { ok: false, code: 'policy_review_required' };
       const decision = checkAction(catalog(), name, input, version);
       if (!decision.ok) return { ok: false, code: decision.code };
+      let invalidResponse = false;
       try {
         const value = await session.run(caller, { name, input: decision.args }, async context => {
           if (context.alias !== 'status_demo') throw new Error('access_denied');
-          return projectActionResult(decision.action, await simulate(context, policy));
+          const projected = projectActionResult(decision.action, await simulate(context, policy));
+          if (!projected) {
+            invalidResponse = true;
+            throw new Error('invalid_response');
+          }
+          return projected;
         });
-        if (!value) return { ok: false, code: 'invalid_response' };
         return { ok: true, value };
       } catch (error) {
+        if (invalidResponse) return { ok: false, code: 'invalid_response' };
         return { ok: false, code: error?.code === 'action_failed' ? 'action_failed' : 'access_denied' };
       }
     },
