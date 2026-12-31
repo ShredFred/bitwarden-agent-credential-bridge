@@ -15,6 +15,7 @@ import {
   parseTargetSelection,
 } from './bridge-browser-targeting.mjs';
 import { validatePolicy } from './policy.js';
+import { readHomeView } from './bridge-browser-view.mjs';
 
 export class BridgeOwnedBrowserError extends Error {
   /** @param {string} code */
@@ -57,6 +58,7 @@ let activeSessions = 0;
  *   credentials: import('./basic-credentials.js').BasicCredentials,
  *   adapter?: ReturnType<typeof createFetchPageAdapter>,
  *   driver?: 'fetch' | 'playwright',
+ *   stagedLogin?: boolean,
  *   playwright?: object,
  *   browser?: 'chromium' | 'firefox' | 'webkit',
  *   headless?: boolean,
@@ -90,6 +92,15 @@ export async function startBridgeOwnedBrowser(options) {
   }
 
   const driver = options.driver ?? 'fetch';
+  const staged = options.stagedLogin === true;
+  if ((options.stagedLogin !== undefined && typeof options.stagedLogin !== 'boolean') ||
+      policy.allowed_paths.includes(policy.login_path) ||
+      policy.allowed_paths.includes(policy.form_action) ||
+      (staged && (driver !== 'playwright' || policy.hidden_fields.length ||
+        policy.allowed_paths.includes('/password') || policy.login_path === '/password' ||
+        policy.form_action === '/password'))) {
+    throw new BridgeOwnedBrowserError('invalid_policy');
+  }
   if (driver !== 'fetch' && driver !== 'playwright') {
     throw new BridgeOwnedBrowserError('invalid_request');
   }
@@ -109,6 +120,13 @@ export async function startBridgeOwnedBrowser(options) {
         adapter = await createPlaywrightPageAdapter({
           origin: policy.login_origin,
           loginPath: policy.login_path,
+          formAction: policy.form_action,
+          successPath: policy.success_path,
+          allowedPaths: policy.allowed_paths,
+          stagedLogin: staged ? {
+            email: { page: policy.login_path, action: policy.form_action, field: policy.username_field, label: 'Next' },
+            password: { page: '/password', action: '/password', field: policy.password_field, label: 'Login' },
+          } : undefined,
           playwright: options.playwright,
           headless,
           browser: options.browser,
@@ -117,6 +135,9 @@ export async function startBridgeOwnedBrowser(options) {
         adapter = createFetchPageAdapter({
           origin: policy.login_origin,
           loginPath: policy.login_path,
+          successPath: policy.success_path,
+          formAction: policy.form_action,
+          allowedPaths: policy.allowed_paths,
         });
       }
     }
@@ -148,6 +169,7 @@ export async function startBridgeOwnedBrowser(options) {
   let loggedIn = false;
   let passwordEntryActive = false;
   let generation = 0;
+  let step = staged ? 'email' : 'single';
   /** @type {null | { generation: number, origin: string, candidates: readonly object[], form_action: string }} */
   let lastSnapshot = null;
   /** @type {null | ReturnType<typeof authorizeTargetSelection>} */
@@ -156,6 +178,12 @@ export async function startBridgeOwnedBrowser(options) {
   const bindUrl = new URL(policy.bind);
   let opTail = Promise.resolve();
   const server = http.createServer((req, res) => {
+    // A request made during entry must fail even though queued work normally
+    // runs only after the current operation finishes.
+    if (req.url === '/screenshot' && passwordEntryActive) {
+      writeFixed(res, 403, 'password_entry_active');
+      return;
+    }
     opTail = opTail.then(
       () => handleAgentRequest(req, res, ctx),
       () => handleAgentRequest(req, res, ctx),
@@ -173,6 +201,9 @@ export async function startBridgeOwnedBrowser(options) {
       log,
       isClosed: () => closed,
       getLoggedIn: () => loggedIn,
+      staged,
+      getStep: () => step,
+      setStep: (next) => { step = next; },
       driver,
       headless,
       isPasswordEntryActive: () => passwordEntryActive,
@@ -260,8 +291,7 @@ async function handleAgentRequest(req, res, ctx) {
   }
   touch();
 
-  const url = new URL(req.url ?? '/', 'http://127.0.0.1');
-  const op = opFromPath(req.method ?? '', url.pathname);
+  const op = opFromPath(req.method ?? '', req.url ?? '/');
   const deny = denyAgentOp(op);
   if (deny) {
     writeFixed(res, 403, deny);
@@ -273,6 +303,8 @@ async function handleAgentRequest(req, res, ctx) {
       writeJson(res, sensitive, {
         ok: true,
         logged_in: ctx.getLoggedIn(),
+        step: ctx.getStep(),
+        remaining_ms: Math.max(0, policy.session_ttl_ms - (now - createdAt)),
         origin_bound: true,
         agent_cdp_absent: true,
         cookie_export_forbidden: true,
@@ -298,7 +330,13 @@ async function handleAgentRequest(req, res, ctx) {
         login_path: ctx.policy.login_path,
         success_path: ctx.policy.success_path,
         error_codes: AGENT_ERROR_CODES,
-        inject_login_body: Object.freeze(['empty', 'generation']),
+        login_mode: ctx.staged ? 'staged' : 'single',
+        inject_login_body: ctx.staged ? ['generation'] : ['empty', 'generation'],
+        select_fields: ctx.staged ? ['generation', 'field_index', 'submit_index'] :
+          ['generation', 'username_index', 'password_index', 'submit_index'],
+        read_paths: [policy.success_path],
+        read_fields: ['state'],
+        screenshot_scope: 'masked_fixture_region',
         cookie_export_forbidden: true,
         screenshot_password_entry_forbidden: true,
         screenshot_unsupported: ctx.driver === 'fetch',
@@ -312,6 +350,8 @@ async function handleAgentRequest(req, res, ctx) {
       });
       return;
     }
+
+    if (ctx.getStep() === 'stopped') throw new BridgeOwnedBrowserError('session_closed');
 
     if (op === 'snapshot' && req.method === 'GET') {
       await handleSnapshot(res, ctx);
@@ -333,6 +373,11 @@ async function handleAgentRequest(req, res, ctx) {
       return;
     }
 
+    if (op === 'read' && req.method === 'POST') {
+      await handleRead(req, res, ctx);
+      return;
+    }
+
     if (op === 'screenshot' && req.method === 'GET') {
       await handleScreenshot(res, ctx);
       return;
@@ -351,14 +396,34 @@ async function handleAgentRequest(req, res, ctx) {
 
 async function handleSnapshot(res, ctx) {
   const { adapter, sensitive, bumpGeneration, setLastSnapshot, getLoggedIn, policy } = ctx;
+  const generation = bumpGeneration();
+  if (ctx.staged && !getLoggedIn()) {
+    try {
+      const observed = await adapter.inspectLoginStage();
+      if (observed.state === 'human_challenge') throw new BridgeOwnedBrowserError('challenge_blocked');
+      if (observed.state !== ctx.getStep()) throw new BridgeOwnedBrowserError('target_kind_mismatch');
+      const email = observed.state === 'email';
+      setLastSnapshot({ generation, observed });
+      writeJson(res, sensitive, {
+        ok: true, logged_in: false, generation, step: observed.state,
+        candidates: [
+          { index: 0, kind: email ? 'username' : 'password' },
+          { index: 1, kind: 'submit' },
+        ],
+      });
+      return;
+    } catch (error) {
+      ctx.setStep('stopped');
+      throw error;
+    }
+  }
   const page = await adapter.snapshotPage();
   await adapter.absorbCookiesInto(sensitive);
-  const generation = bumpGeneration();
   if (page.facts.challenge !== 'none') {
     const code = page.facts.challenge === 'mfa' ? 'mfa_required' : 'captcha_required';
     throw new BridgeOwnedBrowserError(code);
   }
-  const candidates = enumerateAgentCandidates(page.facts);
+  const candidates = getLoggedIn() ? [] : enumerateAgentCandidates(page.facts);
   setLastSnapshot({
     generation,
     origin: page.facts.origin,
@@ -373,7 +438,7 @@ async function handleSnapshot(res, ctx) {
     path: page.facts.path,
     challenge: page.facts.challenge,
     candidates,
-    title: titleOf(page.html),
+    title: page.facts.path === policy.success_path ? 'home' : '',
   };
   if (getLoggedIn() && page.facts.path !== policy.success_path &&
       !policy.allowed_paths.includes(page.facts.path)) {
@@ -384,8 +449,20 @@ async function handleSnapshot(res, ctx) {
 
 async function handleSelect(req, res, ctx) {
   const raw = await readJsonObject(req);
-  const selection = parseTargetSelection(raw);
   const snapshot = ctx.getLastSnapshot();
+  if (ctx.getLoggedIn()) throw new BridgeOwnedBrowserError('already_logged_in');
+  if (ctx.staged) {
+    ctx.setAuthorized(null);
+    if (Object.keys(raw).sort().join(',') !== 'field_index,generation,submit_index') {
+      throw new BridgeOwnedBrowserError('extra_field_forbidden');
+    }
+    if (!snapshot || raw.generation !== snapshot.generation) throw new BridgeOwnedBrowserError('stale_generation');
+    if (raw.field_index !== 0 || raw.submit_index !== 1) throw new BridgeOwnedBrowserError('target_kind_mismatch');
+    ctx.setAuthorized({ generation: snapshot.observed.generation, stage: snapshot.observed.state });
+    writeJson(res, ctx.sensitive, { ok: true, selected: true, step: ctx.getStep(), generation: raw.generation });
+    return;
+  }
+  const selection = parseTargetSelection(raw);
   if (snapshot === null) {
     throw new BridgeOwnedBrowserError('stale_generation');
   }
@@ -415,12 +492,30 @@ async function handleInject(req, res, ctx) {
   if (authorized === null || snapshot === null) {
     throw new BridgeOwnedBrowserError('inject_before_select');
   }
-  if (keys.length === 1 && raw.generation !== snapshot.generation) {
+  if ((keys.length === 1 || ctx.staged) && raw.generation !== snapshot.generation) {
     throw new BridgeOwnedBrowserError('stale_generation');
   }
 
   ctx.setPasswordEntryActive(true);
+  ctx.bumpGeneration();
   try {
+    if (ctx.staged) {
+      const value = authorized.stage === 'email' ? ctx.credentials.username : ctx.credentials.password;
+      const next = await ctx.adapter.advanceLoginStage(authorized, value);
+      if (next.state === 'human_challenge') throw new BridgeOwnedBrowserError('challenge_blocked');
+      await ctx.adapter.absorbCookiesInto(ctx.sensitive);
+      if (authorized.stage === 'email' && next.state === 'password') {
+        ctx.setStep('password');
+        writeJson(res, ctx.sensitive, { ok: true, logged_in: false, step: 'password' });
+        return;
+      }
+      if (authorized.stage !== 'password' || next.state !== 'landed') {
+        throw new BridgeOwnedBrowserError('target_kind_mismatch');
+      }
+      await confirmLogin(ctx, await ctx.adapter.snapshotPage());
+      writeJson(res, ctx.sensitive, { ok: true, logged_in: true, step: 'complete' });
+      return;
+    }
     const live = await ctx.adapter.snapshotPage();
     assertInjectSafe(live.facts, authorized, ctx.policy);
     if (live.facts.challenge !== 'none') {
@@ -439,15 +534,7 @@ async function handleInject(req, res, ctx) {
       submitLabel: authorized.submit.name,
     });
     await ctx.adapter.absorbCookiesInto(ctx.sensitive);
-    const landed = new URL(submitted.url);
-    if (landed.origin !== new URL(ctx.policy.login_origin).origin) {
-      throw new BridgeOwnedBrowserError('origin_mismatch');
-    }
-    if (landed.pathname !== ctx.policy.success_path) {
-      throw new BridgeOwnedBrowserError('success_path_mismatch');
-    }
-    ctx.setLoggedIn(true);
-    ctx.bumpGeneration();
+    await confirmLogin(ctx, submitted);
     writeJson(res, ctx.sensitive, {
       ok: true,
       logged_in: true,
@@ -456,13 +543,44 @@ async function handleInject(req, res, ctx) {
       agent_secret_visible: false,
     });
   } catch (error) {
-    if (typeof ctx.adapter.resetLoginPage === 'function') {
+    if (ctx.staged) {
+      ctx.setStep('stopped');
+      await closeAdapter(ctx.adapter).catch(() => {});
+    } else if (typeof ctx.adapter.resetLoginPage === 'function') {
       await ctx.adapter.resetLoginPage().catch(() => {});
     }
     throw error;
   } finally {
     ctx.setPasswordEntryActive(false);
   }
+}
+
+async function confirmLogin(ctx, page) {
+  const expected = new URL(ctx.policy.success_path, ctx.policy.login_origin);
+  if (new URL(page.url).origin !== expected.origin) throw new BridgeOwnedBrowserError('origin_mismatch');
+  if (page.url !== expected.href) throw new BridgeOwnedBrowserError('success_path_mismatch');
+  if (page.facts.challenge !== 'none') throw new BridgeOwnedBrowserError('challenge_blocked');
+  readHomeView(page.html);
+  if (!(await ctx.adapter.cookieNames()).includes('fake_session')) throw new BridgeOwnedBrowserError('login_failed');
+  ctx.setLoggedIn(true);
+  ctx.setStep('complete');
+}
+
+async function handleRead(req, res, ctx) {
+  const raw = await readJsonObject(req);
+  if (Object.keys(raw).length !== 1 || typeof raw.path !== 'string') {
+    throw new BridgeOwnedBrowserError('invalid_request');
+  }
+  if (!ctx.getLoggedIn()) throw new BridgeOwnedBrowserError('not_logged_in');
+  if (raw.path !== ctx.policy.success_path || !ctx.policy.allowed_paths.includes(raw.path)) {
+    throw new BridgeOwnedBrowserError('path_denied');
+  }
+  const target = new URL(raw.path, ctx.policy.login_origin).href;
+  const page = await ctx.adapter.goto(target);
+  await ctx.adapter.absorbCookiesInto(ctx.sensitive);
+  ctx.bumpGeneration();
+  if (page.url !== target || page.facts.challenge !== 'none') throw new BridgeOwnedBrowserError('view_denied');
+  writeJson(res, ctx.sensitive, { ok: true, ...readHomeView(page.html) });
 }
 
 async function handleGoto(req, res, ctx) {
@@ -481,11 +599,12 @@ async function handleGoto(req, res, ctx) {
   const page = await ctx.adapter.goto(target);
   await ctx.adapter.absorbCookiesInto(ctx.sensitive);
   ctx.bumpGeneration();
+  if (page.url !== target || page.facts.challenge !== 'none') throw new BridgeOwnedBrowserError('view_denied');
   writeJson(res, ctx.sensitive, {
     ok: true,
     logged_in: true,
     path: page.facts.path,
-    title: titleOf(page.html),
+    title: raw.path === ctx.policy.success_path ? 'home' : '',
   });
 }
 
@@ -500,19 +619,19 @@ async function handleScreenshot(res, ctx) {
       await ctx.adapter.passwordFieldsOccupied()) {
     throw new BridgeOwnedBrowserError('password_entry_active');
   }
+  if (ctx.driver !== 'playwright') throw new BridgeOwnedBrowserError('screenshot_unsupported');
+  const expected = new URL(ctx.getLoggedIn() ? ctx.policy.success_path : ctx.policy.login_path, ctx.policy.login_origin);
+  if ((ctx.staged && !ctx.getLoggedIn()) || ctx.adapter.currentUrl() !== expected.href) {
+    throw new BridgeOwnedBrowserError('view_denied');
+  }
   const png = await ctx.adapter.screenshotPage();
   if (!Buffer.isBuffer(png)) {
     throw new BridgeOwnedBrowserError('adapter_failed');
   }
-  let path = '';
-  try {
-    path = new URL(ctx.adapter.currentUrl()).pathname;
-  } catch {
-    throw new BridgeOwnedBrowserError('adapter_failed');
-  }
+  if (ctx.adapter.currentUrl() !== expected.href) throw new BridgeOwnedBrowserError('view_denied');
   writePng(res, ctx.sensitive, png, {
     loggedIn: ctx.getLoggedIn(),
-    path,
+    path: expected.pathname,
   });
 }
 
@@ -524,14 +643,9 @@ function opFromPath(method, pathname) {
   if (method === 'POST' && pathname === '/select_targets') return 'select_targets';
   if (method === 'POST' && pathname === '/inject_login') return 'inject_login';
   if (method === 'POST' && pathname === '/goto') return 'goto';
+  if (method === 'POST' && pathname === '/read') return 'read';
   if (pathname.length > 1) return pathname.slice(1);
   return 'unknown';
-}
-
-function titleOf(html) {
-  const match = html.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/i) ||
-    html.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
-  return match ? match[1].replace(/<[^>]+>/g, '').trim().slice(0, 64) : '';
 }
 
 function statusFor(code) {
@@ -540,6 +654,8 @@ function statusFor(code) {
     code === 'command_forbidden' ||
     code === 'session_material_forbidden' ||
     code === 'path_denied' ||
+    code === 'view_denied' ||
+    code === 'session_closed' ||
     code === 'already_logged_in' ||
     code === 'password_entry_active'
   ) {
