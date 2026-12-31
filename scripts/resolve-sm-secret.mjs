@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Agent-blind Secrets Manager resolve for HQ tooling.
+ * Legacy plaintext pipe for trusted HQ wrappers only. Never expose as an agent tool.
  *
  * Writes ONLY the secret value to stdout (no JSON wrapping). Callers must never
  * log stdout. Stderr/exit codes stay value-free.
@@ -11,8 +11,9 @@
  *     --key mivia_firecrawl_api_key
  */
 import process from 'node:process';
+import { resolveSmProject, ProjectProfileError } from '../src/sm-project-profiles.mjs';
+import { smDeadline } from '../src/sm-operation.mjs';
 import {
-  SM_DEFAULT_PROJECTS,
   SM_RESOLVE_APPROVAL_FLAG,
 } from '../src/secrets-manager-defaults.mjs';
 import { buildSecretsManagerLiveScope } from '../src/secrets-manager-live-gate.mjs';
@@ -37,14 +38,6 @@ function argValue(name) {
   return process.argv[idx + 1];
 }
 
-function resolveProjectId(raw) {
-  if (raw === 'mivia') return SM_DEFAULT_PROJECTS.mivia;
-  if (raw === 'private-hq' || raw === 'private_hq' || raw === 'privatehq') {
-    return SM_DEFAULT_PROJECTS.private_hq;
-  }
-  return raw;
-}
-
 if (!process.argv.includes(SM_RESOLVE_APPROVAL_FLAG)) {
   fail('approval_flag_required');
 }
@@ -56,22 +49,26 @@ if (typeof projectArg !== 'string' || typeof key !== 'string') {
 }
 
 try {
-  const projectId = resolveProjectId(projectArg);
+  const { projectId } = resolveSmProject(projectArg);
+  const limit = argValue('--deadline-ms');
+  const deadlineMs = smDeadline(limit === null ? undefined : Number(limit));
   const scope = buildSecretsManagerLiveScope();
-  const bundle = await collectSecretsManagerMachineBundle(scope);
+  const bundle = await collectSecretsManagerMachineBundle(scope, { deadlineMs });
   if (!isProjectAllowed(bundle.allow, projectId)) {
     fail('project_not_allowed');
   }
   const value = await fetchSecretsManagerSecretValue({
     accessToken: bundle.accessToken,
     projectId,
+    deadlineMs,
     secretKey: key,
     allowConfig: bundle.allow,
   });
   process.stdout.write(value);
-  process.exit(0);
+  process.exitCode = 0;
 } catch (error) {
   const code =
+    error instanceof ProjectProfileError ||
     error instanceof SecretsManagerTokenCollectorError ||
     error instanceof SecretsManagerBwsAdapterError
       ? error.code

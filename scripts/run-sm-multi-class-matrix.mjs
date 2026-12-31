@@ -2,7 +2,7 @@
 /**
  * Live multi-class matrix over the canonical SM bindings (MiViA + private-hq).
  *
- * Assumes `npm run seed:sm` has populated keys. Resolves via DPAPI/bws into
+ * Assumes `npm run seed:sm` has populated keys. Resolves via the SDK into
  * broker memory, smokes every alias, and asserts secrets never appear on
  * agent-readable surfaces.
  *
@@ -29,9 +29,10 @@ import {
 import {
   buildSecretsManagerResolverGate,
   resolveSecretsManagerSecret,
+  resolveSmBindings,
   SecretsManagerResolverError,
 } from '../src/secrets-manager-resolver.mjs';
-import { fetchSecretsManagerSecretValue, SecretsManagerBwsAdapterError, withBwsDiagnostic } from '../src/secrets-manager-bws-adapter.mjs';
+import { SecretsManagerBwsAdapterError, withBwsDiagnostic } from '../src/secrets-manager-bws-adapter.mjs';
 import {
   SM_DEFAULT_PROJECTS,
   SM_OPERATIONAL_BINDINGS_PATH,
@@ -79,122 +80,16 @@ if (!process.argv.includes(SM_RESOLVE_APPROVAL_FLAG)) {
     const resolverGate = buildSecretsManagerResolverGate(scope, bundle.allow);
     const bindings = await loadOperationalBindingsFile(root, bindingsPath);
 
-    // Pre-resolve for exposure scanning only (never printed).
-    for (const binding of bindings.bindings) {
-      const needsPair = binding.credential_class === 'http_basic' ||
-        binding.credential_class === 'browser_form_login' ||
-        binding.credential_class === 'ssh' ||
-        binding.credential_class === 'ftp';
-      if (needsPair) {
-        const resolved = await resolveSecretsManagerSecret(
-          resolverGate,
-          async (request) => {
-            const username = await fetchSecretsManagerSecretValue({
-              accessToken,
-              projectId: request.project_id,
-              secretKey: request.secret_key,
-              allowConfig: bundle.allow,
-            });
-            const password = await fetchSecretsManagerSecretValue({
-              accessToken,
-              projectId: request.project_id,
-              secretKey: request.secret_key_password,
-              allowConfig: bundle.allow,
-            });
-            return { username, password };
-          },
-          {
-            project_id: binding.sm_project_id,
-            secret_key: binding.sm_secret_key,
-            credential_class: binding.credential_class,
-            secret_key_password: binding.sm_secret_key_password,
-          },
-        );
-        sensitive.push(resolved.username, resolved.password);
-      } else {
-        const resolved = await resolveSecretsManagerSecret(
-          resolverGate,
-          async (request) => {
-            const credential = await fetchSecretsManagerSecretValue({
-              accessToken,
-              projectId: request.project_id,
-              secretKey: request.secret_key,
-              allowConfig: bundle.allow,
-            });
-            return { credential };
-          },
-          {
-            project_id: binding.sm_project_id,
-            secret_key: binding.sm_secret_key,
-            credential_class: binding.credential_class,
-          },
-        );
-        sensitive.push(resolved.credential);
+    const resolved = await resolveSmBindings(resolverGate, bindings.bindings, bundle);
+    try {
+      for (const entry of resolved.values()) {
+        if (entry.credential) sensitive.push(entry.credential);
+        else sensitive.push(entry.username, entry.password);
       }
-    }
-
-    bridge = await startOperationalBridge({
-      repoRoot: root,
-      bindings,
-      resolveSecret: async (binding) => {
-        const needsPair = binding.credential_class === 'http_basic' ||
-          binding.credential_class === 'browser_form_login' ||
-          binding.credential_class === 'ssh' ||
-          binding.credential_class === 'ftp';
-        if (needsPair) {
-          const resolved = await resolveSecretsManagerSecret(
-            resolverGate,
-            async (request) => {
-              const username = await fetchSecretsManagerSecretValue({
-                accessToken,
-                projectId: request.project_id,
-                secretKey: request.secret_key,
-                allowConfig: bundle.allow,
-              });
-              const password = await fetchSecretsManagerSecretValue({
-                accessToken,
-                projectId: request.project_id,
-                secretKey: request.secret_key_password,
-                allowConfig: bundle.allow,
-              });
-              return { username, password };
-            },
-            {
-              project_id: binding.sm_project_id,
-              secret_key: binding.sm_secret_key,
-              credential_class: binding.credential_class,
-              secret_key_password: binding.sm_secret_key_password,
-            },
-          );
-          return {
-            credential_class: binding.credential_class,
-            username: resolved.username,
-            password: resolved.password,
-          };
-        }
-        const resolved = await resolveSecretsManagerSecret(
-          resolverGate,
-          async (request) => {
-            const credential = await fetchSecretsManagerSecretValue({
-              accessToken,
-              projectId: request.project_id,
-              secretKey: request.secret_key,
-              allowConfig: bundle.allow,
-            });
-            return { credential };
-          },
-          {
-            project_id: binding.sm_project_id,
-            secret_key: binding.sm_secret_key,
-            credential_class: binding.credential_class,
-          },
-        );
-        return {
-          credential_class: binding.credential_class,
-          credential: resolved.credential,
-        };
-      },
-    });
+      bridge = await startOperationalBridge({
+        repoRoot: root, bindings, resolveSecret: binding => resolved.get(binding.alias),
+      });
+    } finally { resolved.clear(); }
 
     const smoke = await bridge.smoke();
     /** @type {Record<string, { smoke_ok: boolean, replay_http: number, secret_absent: boolean }>} */

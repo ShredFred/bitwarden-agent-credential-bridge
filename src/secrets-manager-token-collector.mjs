@@ -1,3 +1,4 @@
+import { smDeadline, smPhase, createSmQueue, withSmSlots, SecretsManagerBwsAdapterError } from './sm-operation.mjs';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import os from 'node:os';
@@ -24,6 +25,7 @@ import {
 } from './linux-sm-token-file.mjs';
 
 const execFileAsync = promisify(execFile);
+const probeQueue = createSmQueue();
 
 /** Fixed Windows DPAPI store basename (not a secret). */
 export const SM_MACHINE_TOKEN_STORE_BASENAME =
@@ -134,6 +136,7 @@ export async function readWindowsDpapiToken(options = {}) {
     ], {
       windowsHide: true,
       timeout: timeoutMs,
+      signal: options.signal,
       maxBuffer: 64 * 1024,
       encoding: 'utf8',
       env: {
@@ -187,6 +190,7 @@ export async function collectSecretsManagerMachineBundle(scope, options = {}) {
     throw error;
   }
 
+  const context = { deadlineMs: smDeadline(options.deadlineMs), signal: options.signal, timings: options.timings };
   let allow;
   try {
     allow = await loadSecretsManagerAllowConfig(options.allowConfigPath);
@@ -199,14 +203,15 @@ export async function collectSecretsManagerMachineBundle(scope, options = {}) {
 
   const tokenReader = typeof options.readToken === 'function'
     ? options.readToken
-    : async () => {
+    : async timeoutMs => {
       if (process.platform === 'win32') {
-        return readWindowsDpapiToken();
+        return readWindowsDpapiToken({ timeoutMs: Math.min(timeoutMs, resolveTokenProbeTimeoutMs()), signal: context.signal });
       }
       if (process.platform === 'darwin') {
         try {
           return await readMacosKeychainToken(allow.machine_id, {
             runSecurity: options.runSecurity,
+            timeoutMs: Math.min(timeoutMs, 15000),
           });
         } catch (error) {
           if (error instanceof MacosSmKeychainError) {
@@ -230,9 +235,13 @@ export async function collectSecretsManagerMachineBundle(scope, options = {}) {
 
   let accessToken;
   try {
-    accessToken = await tokenReader();
+    const key = 'token:' + allow.machine_id;
+    accessToken = await probeQueue(key, context, () => withSmSlots(
+      allow.path, key, context, false, () => smPhase(context, 'token', tokenReader),
+    ));
   } catch (error) {
     if (error instanceof SecretsManagerTokenCollectorError) throw error;
+    if (error instanceof SecretsManagerBwsAdapterError) throw new SecretsManagerTokenCollectorError(error.code);
     throw new SecretsManagerTokenCollectorError('token_probe_failed');
   }
 
@@ -248,6 +257,7 @@ export async function collectSecretsManagerMachineBundle(scope, options = {}) {
 
   return {
     evidence,
+    deadlineMs: context.deadlineMs,
     allow,
     accessToken,
     machine_id: allow.machine_id,
