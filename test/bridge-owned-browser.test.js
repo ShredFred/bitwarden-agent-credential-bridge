@@ -52,6 +52,9 @@ describe('bridge-owned browser', () => {
 
       const contract = await readJson(await fetch(`${session.baseUrl}/contract`));
       assert.equal(contract.ok, true);
+      assert.equal(contract.target_mode, 'loopback_simulation');
+      assert.ok(contract.contracts.some(x => x.name === 'read' && x.version === 1));
+      assert.ok(contract.contracts.every(x => x.name !== 'screenshot'));
       assert.ok(contract.allowed_ops.includes('snapshot'));
       assert.ok(contract.forbidden_ops.includes('cookie_list'));
       assert.equal(contract.screenshot_password_entry_forbidden, true);

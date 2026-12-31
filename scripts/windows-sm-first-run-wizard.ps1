@@ -17,18 +17,7 @@ if ($null -eq $node) {
     Write-Result @{ ok = $false; code = 'node_missing'; hint = 'Install Node.js 20+ and reopen Setup' } 1
 }
 
-# Prefer PATH, then the default Bitwarden Local Programs install location.
-$bws = Get-Command bws -ErrorAction SilentlyContinue
-if ($null -eq $bws) {
-    $localBws = Join-Path $env:LOCALAPPDATA 'Programs\Bitwarden\bws.exe'
-    if (Test-Path -LiteralPath $localBws) {
-        $bitwardenDir = Split-Path -Parent $localBws
-        $env:Path = "$bitwardenDir;$env:Path"
-        $bws = Get-Command bws -ErrorAction SilentlyContinue
-    }
-}
-$bwsOk = $null -ne $bws
-
+# The guarded setup command probes the pinned SDK before publishing local state.
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'Bitwarden Agent Bridge Setup'
 $form.Size = New-Object System.Drawing.Size(520, 360)
@@ -95,11 +84,7 @@ $chkCustom.Add_CheckedChanged({
 $lblBws = New-Object System.Windows.Forms.Label
 $lblBws.Location = New-Object System.Drawing.Point(16, 200)
 $lblBws.Size = New-Object System.Drawing.Size(470, 40)
-if ($bwsOk) {
-    $lblBws.Text = 'bws CLI: found on PATH'
-} else {
-    $lblBws.Text = 'bws CLI: NOT found. Install Bitwarden Secrets Manager CLI and ensure PATH, then re-run Setup.'
-}
+$lblBws.Text = 'The SDK checks access to the default projects before saving. For custom projects use terminal setup.'
 $form.Controls.Add($lblBws)
 
 $btnOk = New-Object System.Windows.Forms.Button
@@ -147,10 +132,6 @@ if ($token.Length -lt 16 -or $token.Length -gt 8192) {
 if ($chkCustom.Checked -and $serverUrl -notmatch '^https://') {
     Write-Result @{ ok = $false; code = 'invalid_server_url' } 1
 }
-if (-not $bwsOk) {
-    Write-Result @{ ok = $false; code = 'bws_missing' } 1
-}
-
 $root = if ($InstallRoot -ne '') { $InstallRoot } else {
     Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 }
@@ -170,6 +151,7 @@ $psi.RedirectStandardError = $true
 $psi.UseShellExecute = $false
 $psi.CreateNoWindow = $true
 $psi.EnvironmentVariables['SM_WIZARD_MACHINE_ID'] = $machineId
+$psi.EnvironmentVariables.Remove('SM_WIZARD_SERVER_URL')
 if ($serverUrl -ne '') {
     $psi.EnvironmentVariables['SM_WIZARD_SERVER_URL'] = $serverUrl
 }
@@ -177,11 +159,15 @@ if ($serverUrl -ne '') {
 $proc = New-Object System.Diagnostics.Process
 $proc.StartInfo = $psi
 [void]$proc.Start()
-$proc.StandardInput.WriteLine($token)
+$proc.StandardInput.Write($token)
 $proc.StandardInput.Close()
-$stdout = $proc.StandardOutput.ReadToEnd()
-$stderr = $proc.StandardError.ReadToEnd()
-$proc.WaitForExit(60000) | Out-Null
+$readOut = $proc.StandardOutput.ReadToEndAsync()
+$readError = $proc.StandardError.ReadToEndAsync()
+if (-not $proc.WaitForExit(100000)) {
+    try { $proc.Kill() } catch {}
+    Write-Result @{ ok = $false; code = 'setup_unconfirmed' } 1
+}
+$stdout = $readOut.GetAwaiter().GetResult()
 
 $token = $null
 [GC]::Collect()

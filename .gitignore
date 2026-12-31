@@ -17,3 +17,6 @@ sm-machine.token
 /dist/
 # Agent Playwright CLI session artifacts (not the Bridge-owned browser).
 .playwright-cli/
+
+sm-projects.json
+sm-projects.json.*

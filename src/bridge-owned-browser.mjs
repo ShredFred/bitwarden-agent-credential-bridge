@@ -1,3 +1,4 @@
+import { browserContracts } from './action-catalog.mjs';
 import { randomBytes } from 'node:crypto';
 import http from 'node:http';
 import { validateBasicCredentials } from './basic-credentials.js';
@@ -325,6 +326,8 @@ async function handleAgentRequest(req, res, ctx) {
       writeJson(res, sensitive, {
         ok: true,
         allowed_ops: ALLOWED_AGENT_OPS,
+        contracts: browserContracts(ALLOWED_AGENT_OPS, ctx.policy, ctx.staged, ctx.driver === 'playwright'),
+        target_mode: 'loopback_simulation',
         forbidden_ops: FORBIDDEN_AGENT_OPS,
         allowed_paths: ctx.policy.allowed_paths,
         login_path: ctx.policy.login_path,

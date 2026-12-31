@@ -6,18 +6,17 @@
  *
  * --self-test: no GUI, fake token, temp allow path. Never a live SM token.
  */
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import {
-  checkBwsAvailable,
   defaultSecretsManagerMachineId,
   uninstallSecretsManagerLocalState,
 } from '../src/secrets-manager-local-lifecycle.mjs';
-import { withBwsDiagnostic } from '../src/secrets-manager-bws-adapter.mjs';
+import { withBwsDiagnostic, hasSecretsManagerSdk } from '../src/secrets-manager-bws-adapter.mjs';
 import { parseOsascriptJson } from '../src/macos-osascript-json.mjs';
 import {
   MACOS_WIZARD_SELF_TEST_MACHINE_ID,
@@ -75,17 +74,6 @@ function spawnCaptured(command, args, options, timeoutMs) {
       resolve({ code: 1, stdout, stderr: 'spawn_failed' });
     });
   });
-}
-
-function replaceStuckMacosWizard() {
-  try {
-    execFileSync('/usr/bin/pkill', ['-f', 'macos-sm-first-run-wizard.jxa'], {
-      timeout: 3000,
-      stdio: 'ignore',
-    });
-  } catch {
-    // pkill exits 1 when nothing matched
-  }
 }
 
 async function applyFromDialog(parsed) {
@@ -205,6 +193,8 @@ if (argvHas('--self-test')) {
   } catch {
     emit({ ok: false, code: 'wizard_self_test_failed', authorization_ready: false }, 1);
   }
+} else if (!hasSecretsManagerSdk()) {
+  emit({ ok: false, code: 'sdk_unavailable', authorization_ready: false }, 1);
 } else if (process.platform === 'win32') {
   const windows = path.join(root, 'scripts', 'run-windows-sm-wizard.mjs');
   const child = spawn(process.execPath, [windows, ...process.argv.slice(2)], {
@@ -216,10 +206,9 @@ if (argvHas('--self-test')) {
     process.exit(code ?? 1);
   });
 } else if (process.platform === 'linux') {
-  const bws = await checkBwsAvailable();
   const interpreted = await collectLinuxWizardAnswers({
     machineId: machineIdFromArgv(process.argv.slice(2)),
-    bwsOk: bws.bws_available === true,
+    bwsOk: hasSecretsManagerSdk(),
     timeoutMs: 3600000,
   });
   if (interpreted.ok !== true) {
@@ -240,12 +229,10 @@ if (argvHas('--self-test')) {
 } else if (process.platform !== 'darwin') {
   emit({ ok: false, code: 'unsupported_platform', authorization_ready: false }, 1);
 } else {
-  replaceStuckMacosWizard();
-  const bws = await checkBwsAvailable();
   const dialog = await runMacosDialog({
     selfTest: false,
     machineId: machineIdFromArgv(process.argv.slice(2)),
-    bwsOk: bws.bws_available === true,
+    bwsOk: hasSecretsManagerSdk(),
     timeoutMs: 3600000,
   });
   const trimmed = dialog.stdout.trim();
