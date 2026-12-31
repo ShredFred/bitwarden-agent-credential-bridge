@@ -96,7 +96,6 @@ export async function createPlaywrightPageAdapter(options) {
 
   let context;
   let page;
-  let pendingRedirect = null;
   let postPermit = null;
   let generation = 1;
   let stageIndex = 0;
@@ -114,18 +113,34 @@ export async function createPlaywrightPageAdapter(options) {
   };
 
   async function submitPinnedNavigation(action, redirect, label, document = null, fieldBody = null) {
-    pendingRedirect = null;
-    postPermit = { action, redirect, document, fieldBody };
+    // A click can resolve before WebKit dispatches its POST. Waiting for the
+    // old document's DOMContentLoaded alone would revoke the one-shot permit
+    // early. Require both the matching route and its replacement document.
+    let settleRoute, settleFrame, timeout;
+    const dispatched = new Promise((resolve) => { settleRoute = resolve; });
+    const navigated = new Promise((resolve) => { settleFrame = resolve; });
+    const permit = { action, redirect, document, fieldBody, settleRoute };
+    const onFrame = (frame) => {
+      if (frame === page.mainFrame()) settleFrame(frame.url() === action);
+    };
+    page.on('framenavigated', onFrame);
+    postPermit = permit;
     try {
+      timeout = setTimeout(() => {
+        if (postPermit === permit) postPermit = null;
+        settleRoute(false);
+        settleFrame(false);
+      }, 7000);
       await clickAuthorizedSubmit(page, label);
-      await page.waitForLoadState('domcontentloaded');
+      if (!await dispatched || !await navigated) throw new BridgeBrowserTargetingError('adapter_failed');
+      await page.waitForLoadState('domcontentloaded', { timeout: 5000 });
+      if (page.url() !== action) throw new BridgeBrowserTargetingError('target_kind_mismatch');
     } finally {
-      postPermit = null;
+      clearTimeout(timeout);
+      page.off('framenavigated', onFrame);
+      if (postPermit === permit) postPermit = null;
     }
-    const next = pendingRedirect;
-    pendingRedirect = null;
-    if (!next && (stages || page.url() !== redirect)) throw new BridgeBrowserTargetingError('adapter_failed');
-    if (next) await page.goto(next, { waitUntil: 'domcontentloaded' });
+    await page.goto(redirect, { waitUntil: 'domcontentloaded' });
   }
   try {
     context = await browser.newContext({
@@ -141,6 +156,7 @@ export async function createPlaywrightPageAdapter(options) {
     await context.routeWebSocket('**/*', (socket) => socket.close());
     await context.route('**/*', async (route) => {
       let response;
+      let claimed;
       try {
         const request = route.request();
         const url = request.url();
@@ -156,6 +172,7 @@ export async function createPlaywrightPageAdapter(options) {
           return;
         }
         if (method === 'POST') {
+          claimed = permit;
           postPermit = null;
           if (permit.fieldBody !== null
             && (request.headers()['content-type'] !== 'application/x-www-form-urlencoded'
@@ -176,8 +193,8 @@ export async function createPlaywrightPageAdapter(options) {
             await route.abort();
             return;
           }
-          pendingRedirect = target;
           await route.fulfill({ status: 200, contentType: 'text/html', body: '<html></html>' });
+          claimed.settleRoute(true);
           return;
         }
         if (status !== 200 || method !== 'GET' || response.headers().refresh ||
@@ -188,9 +205,11 @@ export async function createPlaywrightPageAdapter(options) {
         }
         await route.fulfill({ response });
       } catch {
-        pendingRedirect = null;
         await route.abort().catch(() => {});
       } finally {
+        // A fulfilled redirect already settled true. Every other outcome,
+        // including a rejected body or route error, terminates the attempt.
+        claimed?.settleRoute(false);
         await response?.dispose().catch(() => {});
       }
     });
