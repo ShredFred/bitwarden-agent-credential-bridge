@@ -1,21 +1,20 @@
-import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
 import { createActionAccess } from './action-access.mjs';
 import { SERVICE_STATUS, checkAction, explainAction, projectActionResult, requireReviewedPolicy } from './action-catalog.mjs';
 import { startBroker } from './broker.js';
 import { CREDENTIAL_PLACEHOLDER, generateFakeSentinel } from './constants.js';
 import { startFakeApi } from './fake-api.js';
-import { loadPolicy, withUpstream } from './policy.js';
+import { withUpstream } from './policy.js';
 
 const approved = Object.freeze({
   version: 1, service: 'fake-sample-api', credential_class: 'http_bearer',
   bind: 'http://127.0.0.1:0', upstream: 'http://127.0.0.1:0',
   method: SERVICE_STATUS.method, path: SERVICE_STATUS.path, authorization: CREDENTIAL_PLACEHOLDER,
 });
-const policyPath = fileURLToPath(new URL('../policies/sample-fake-service.json', import.meta.url));
+const policyPath = new URL('../policies/sample-fake-service.json', import.meta.url);
 
-async function simulateStatus({ signal, markDispatched, input }) {
+async function simulateStatus({ signal, markDispatched, input }, policy) {
   // Start listeners only after the caller, action, input and reviewed policy match.
-  const policy = requireReviewedPolicy(approved, await loadPolicy(policyPath));
   const timeout = AbortSignal.timeout(input.max_wait_ms ?? 5000);
   const bounded = AbortSignal.any([signal, timeout]);
   bounded.throwIfAborted();
@@ -43,23 +42,30 @@ async function simulateStatus({ signal, markDispatched, input }) {
 
 // Session and actor are bound by the caller's trusted adapter, never deserialized.
 // The agent runtime deliberately has no reference to the operator-only pilot.
-export function createActionRuntime({ session, caller, project, simulate = simulateStatus }) {
+export function createActionRuntime({ session, caller, project, simulate = simulateStatus, candidate = approved }) {
+  // Both dry-run and dispatch use a single immutable validated policy snapshot.
+  let policy;
+  try { policy = Object.freeze(requireReviewedPolicy(approved, candidate)); }
+  catch { policy = null; }
   function catalog() {
-    if (!session || session.project !== project || session.profile !== 'simulation') return [];
+    if (!policy || !session || session.project !== project || session.profile !== 'simulation') return [];
     try {
       return session.list(caller).includes(SERVICE_STATUS.name) ? [SERVICE_STATUS] : [];
     } catch { return []; }
   }
   return Object.freeze({
     catalog,
-    explain: (name, args, version) => explainAction(catalog(), name, args, version),
+    explain: (name, args, version) => policy
+      ? explainAction(catalog(), name, args, version)
+      : { ok: false, code: 'policy_review_required', decision: 'denied', rule: 'policy.activation' },
     async call(name, input, version = 1) {
+      if (!policy) return { ok: false, code: 'policy_review_required' };
       const decision = checkAction(catalog(), name, input, version);
       if (!decision.ok) return { ok: false, code: decision.code };
       try {
         const value = await session.run(caller, { name, input: decision.args }, async context => {
           if (context.alias !== 'status_demo') throw new Error('access_denied');
-          return projectActionResult(decision.action, await simulate(context));
+          return projectActionResult(decision.action, await simulate(context, policy));
         });
         if (!value) return { ok: false, code: 'invalid_response' };
         return { ok: true, value };
@@ -80,5 +86,8 @@ export function demoRuntime(caller) {
   }] });
   const session = access.bind({ project, profile, caller, actions: [SERVICE_STATUS.name],
     ttlMs: 600_000, maxUses: 100 });
-  return createActionRuntime({ session, caller, project });
+  let candidate;
+  try { candidate = JSON.parse(readFileSync(policyPath, 'utf8')); }
+  catch { candidate = null; }
+  return createActionRuntime({ session, caller, project, candidate });
 }
