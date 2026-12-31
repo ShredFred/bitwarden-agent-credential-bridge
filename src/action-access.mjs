@@ -7,6 +7,7 @@ import { types } from 'node:util';
 // Trusted owner code constructs the controller and grants one session to an
 // adapter. Never deserialize a controller, grant, caller or executor from RPC.
 const publicLabel = /^[a-z][a-z0-9_-]{0,47}$/;
+const uuidLike = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const modes = new Set(['read', 'write']);
 const errorCodes = new WeakMap();
 export class ActionAccessError extends Error {
@@ -25,7 +26,7 @@ function check(condition, code = 'access_invalid') {
   if (!condition) throw fault(code);
 }
 function label(value) {
-  check(typeof value === 'string' && publicLabel.test(value));
+  check(typeof value === 'string' && publicLabel.test(value) && !uuidLike.test(value));
   return value;
 }
 function count(value, upper) {
@@ -133,7 +134,7 @@ export function createActionAccess({
   count(maxConcurrent, 64);
   check(prompt === undefined || typeof prompt === 'function');
   const grants = new Set(), callers = new WeakSet(), jobs = new Map();
-  const locked = new Set(), handlers = new Map(), events = [];
+  const locked = new Set(), handlers = new Map(), events = [], unresolved = [];
   const observers = new Set();
   let active = 0;
   let approvalHandler = prompt;
@@ -146,6 +147,10 @@ export function createActionAccess({
       profile: grant?.profile ?? null, action: action?.name ?? null, status,
     }));
     if (events.length > auditLimit) events.splice(0, events.length - auditLimit);
+    if (status === 'outcome_unknown') {
+      unresolved.push(events.at(-1));
+      if (unresolved.length > auditLimit) unresolved.shift();
+    }
     for (const fn of observers) {
       try { fn(); } catch { /* a display failure cannot change a decision */ }
     }
@@ -217,6 +222,7 @@ export function createActionAccess({
         signal.addEventListener('abort', () => reject(signal.reason), { once: true });
       });
       jobs.set(id, job);
+      grant.expire.ref();
       log(id, grant, action, 'queued');
       wakeQueue();
       await Promise.race([ready, stopped]);
@@ -266,6 +272,7 @@ export function createActionAccess({
       clearTimeout(approvalTimer);
       if (job) {
         jobs.delete(id);
+        if (![...jobs.values()].some(j => j.grant === grant)) grant.expire.unref();
         if (job.slot) active--;
         wakeQueue();
       }
@@ -376,8 +383,15 @@ export function createActionAccess({
           id: j.id, project: j.grant.project, profile: j.grant.profile,
           action: j.action.name, state: j.state, expiresAt: j.grant.expiresAt,
         })),
-        unresolved: events.filter(e => e.status === 'outcome_unknown'),
+        unresolved: unresolved.slice(),
         isolated: false, helper_vault_free: true,
+        // These are in-process grants, never proof of a separate OS user.
+        boundaries: {
+          agent: { resolve_secret: false, edit_policy: false, execute: 'session_only' },
+          owner: { resolve_secret: 'separate_sm_gate', edit_policy: 'local', execute: 'grant' },
+          helper: { resolve_secret: false, edit_policy: false, execute: false },
+          distinct_principal: 'not_verified',
+        },
       };
     },
     subscribe(fn) {
