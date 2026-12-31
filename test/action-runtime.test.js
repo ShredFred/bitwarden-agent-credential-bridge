@@ -42,6 +42,13 @@ test('scoped caller, fixed aliases, project isolation, offline validation and mi
     if (count === 2) throw new Error(sentinel);
     return { ...result, more: sentinel };
   } });
+  const widened = createActionRuntime({ session, caller, project, candidate: {
+    version: 1, service: 'fake-sample-api', credential_class: 'http_bearer', authorization: '{{credential}}',
+    bind: 'http://127.0.0.1:0', upstream: 'http://127.0.0.1:0', method: 'DELETE', path: '/v1/resource',
+  } });
+  assert.deepEqual(widened.catalog(), []);
+  assert.equal(widened.explain(action, {}).code, 'policy_review_required');
+  assert.equal((await widened.call(action, {})).code, 'policy_review_required');
   for (const [name, input] of [[action, { bad: 2 }], [action, { max_wait_ms: -1 }],
     ['exec', {}], ['github_quota', {}], [action, { max_wait_ms: 9999 }]]) {
     const dry = runtime.explain(name, input);
