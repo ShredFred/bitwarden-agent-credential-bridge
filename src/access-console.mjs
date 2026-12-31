@@ -47,6 +47,33 @@ export function operatorCommand(controller, line, pending) {
   return 'Decision recorded';
 }
 
+// TTY and desktop share exactly one outstanding decision per job.
+export function attachOperatorDecisions(controller, onPreview) {
+  const pending = new Map(), previews = new Map();
+  const detachApproval = controller.attachApproval((preview, signal) =>
+    new Promise(resolve => {
+      if (signal.aborted) { resolve(false); return; }
+      function cancel() { decide(false); }
+      function decide(answer) {
+        signal.removeEventListener('abort', cancel);
+        pending.delete(preview.id);
+        previews.delete(preview.id);
+        resolve(answer);
+      }
+      signal.addEventListener('abort', cancel, { once: true });
+      pending.set(preview.id, decide);
+      previews.set(preview.id, preview);
+      try { onPreview(preview); } catch { decide(false); }
+    }));
+  return {
+    pending, previews,
+    close() {
+      detachApproval();
+      for (const decide of pending.values()) decide(false);
+    },
+  };
+}
+
 /**
  * Owner-only local interface. No redirected stdin, injected confirmation
  * source, agent environment answer, approval flag or listening port.
@@ -56,25 +83,12 @@ export function attachAccessConsole(controller, { onQuit } = {}) {
   if (!isatty(0) || !isatty(2) || process.stdin.isTTY !== true || process.stderr.isTTY !== true) {
     throw new Error('operator_tty_required');
   }
-  const pending = new Map();
   const write = text => process.stderr.write(text + '\n');
-  const detachApproval = controller.attachApproval((preview, signal) =>
-    new Promise(resolve => {
-      if (signal.aborted) { resolve(false); return; }
-      function cancel() { decide(false); }
-      function decide(answer) {
-        signal.removeEventListener('abort', cancel);
-        pending.delete(preview.id);
-        resolve(answer);
-      }
-      signal.addEventListener('abort', cancel, { once: true });
-      pending.set(preview.id, decide);
-      write([
-        'Confirm one ' + preview.effect + ' operation · ' + preview.project + '/' + preview.profile,
-        'Target ' + preview.target + ' · action ' + preview.action + ' · fields ' + preview.fields,
-        'approve ' + preview.id + '  |  deny ' + preview.id,
-      ].join('\n'));
-    }));
+  const decisions = attachOperatorDecisions(controller, preview => write([
+    'Confirm one ' + preview.effect + ' operation · ' + preview.project + '/' + preview.profile,
+    'Target ' + preview.target + ' · action ' + preview.action + ' · fields ' + preview.fields,
+    'approve ' + preview.id + '  |  deny ' + preview.id,
+  ].join('\n')));
   const cli = createInterface({ input: process.stdin, terminal: false, historySize: 0 });
   let closed = false;
   const unsubscribe = controller.subscribe(() => {
@@ -86,9 +100,8 @@ export function attachAccessConsole(controller, { onQuit } = {}) {
     closed = true;
     process.off('SIGINT', close);
     process.off('SIGTERM', close);
-    detachApproval();
+    decisions.close();
     unsubscribe();
-    for (const decide of pending.values()) decide(false);
     controller.close();
     cli.close();
     onQuit?.();
@@ -99,7 +112,7 @@ export function attachAccessConsole(controller, { onQuit } = {}) {
   cli.on('line', line => {
     if (closed) return;
     if (line === 'quit') close();
-    else write(operatorCommand(controller, line, pending));
+    else write(operatorCommand(controller, line, decisions.pending));
   });
   write(formatAccessOverview(controller.overview()));
   write(help);
