@@ -9,17 +9,29 @@ const MAX_BODY_BYTES = 256 * 1024;
  * Fetch-backed page adapter for loopback fake login sites.
  * Cookies stay in a private jar and are never returned to callers.
  *
- * @param {{ origin: string, loginPath: string, fetchImpl?: typeof fetch }} options
+ * @param {{ origin: string, loginPath: string, successPath: string, formAction: string, allowedPaths: string[], fetchImpl?: typeof fetch }} options
  */
 export function createFetchPageAdapter(options) {
   if (typeof options.origin !== 'string' || typeof options.loginPath !== 'string') {
     throw new BridgeBrowserTargetingError('invalid_request');
   }
   const origin = new URL(options.origin).origin;
+  const parsed = new URL(origin);
+  if (parsed.protocol !== 'http:' || !['127.0.0.1', 'localhost'].includes(parsed.hostname) ||
+      origin !== options.origin) throw new BridgeBrowserTargetingError('origin_mismatch');
+  const local = (path) => {
+    const url = new URL(path, origin);
+    if (url.origin !== origin || path !== url.pathname) throw new BridgeBrowserTargetingError('path_denied');
+    return url.href;
+  };
+  const action = local(options.formAction);
+  const success = local(options.successPath);
+  const allowed = new Set(options.allowedPaths.map(local));
+  if (!allowed.has(success)) throw new BridgeBrowserTargetingError('path_denied');
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
   /** @type {Map<string, string>} */
   const jar = new Map();
-  let currentUrl = new URL(options.loginPath, `${origin}/`).href;
+  let currentUrl = local(options.loginPath);
 
   return {
     origin,
@@ -51,6 +63,15 @@ export function createFetchPageAdapter(options) {
         method: 'GET',
       });
       const facts = parseLoginPageFacts(loginHtml, loginUrl);
+      if (facts.challenge !== 'none') throw new BridgeBrowserTargetingError('challenge_blocked');
+      if (submit.formAction !== action || facts.form_action !== action ||
+          loginUrl !== local(options.loginPath) ||
+          facts.fields.length !== 2 + submit.hiddenNames.length ||
+          !facts.fields.some((f) => f.name === submit.usernameField && ['email', 'text'].includes(f.type)) ||
+          !facts.fields.some((f) => f.name === submit.passwordField && f.type === 'password') ||
+          submit.hiddenNames.some((name) => !facts.fields.some((f) => f.name === name && f.hidden))) {
+        throw new BridgeBrowserTargetingError('target_kind_mismatch');
+      }
       const hidden = {};
       for (const name of submit.hiddenNames) {
         const match = loginHtml.match(
@@ -72,6 +93,7 @@ export function createFetchPageAdapter(options) {
         headers: { 'content-type': 'application/x-www-form-urlencoded' },
         body: body.toString(),
         maxRedirectHops: submit.maxRedirectHops,
+        success,
       });
       currentUrl = posted.url;
       return {
@@ -86,7 +108,7 @@ export function createFetchPageAdapter(options) {
      */
     async goto(absoluteUrl) {
       const target = new URL(absoluteUrl);
-      if (target.origin !== origin) {
+      if (target.origin !== origin || !allowed.has(target.href)) {
         throw new BridgeBrowserTargetingError('origin_mismatch');
       }
       const { html, url } = await request(fetchImpl, jar, target.href, { method: 'GET' });
@@ -141,7 +163,7 @@ export function createFetchPageAdapter(options) {
  * @param {typeof fetch} fetchImpl
  * @param {Map<string, string>} jar
  * @param {string} url
- * @param {{ method: string, headers?: Record<string, string>, body?: string, maxRedirectHops?: number }} init
+ * @param {{ method: string, headers?: Record<string, string>, body?: string, maxRedirectHops?: number, success?: string }} init
  */
 async function request(fetchImpl, jar, url, init) {
   let current = url;
@@ -161,11 +183,14 @@ async function request(fetchImpl, jar, url, init) {
       headers,
       body: method === 'GET' ? undefined : body,
       redirect: 'manual',
+      signal: AbortSignal.timeout(5000),
     });
     absorbSetCookie(jar, response.headers);
     if (isRedirect(response.status)) {
       const location = response.headers.get('location');
-      if (!location) {
+      await response.body?.cancel();
+      if (method !== 'POST' || ![302, 303].includes(response.status) ||
+          !location || new URL(location, current).href !== init.success) {
         throw new BridgeBrowserTargetingError('adapter_failed');
       }
       hops += 1;
@@ -176,8 +201,11 @@ async function request(fetchImpl, jar, url, init) {
       method = 'GET';
       body = undefined;
       headers = {};
-      await response.arrayBuffer();
       continue;
+    }
+    if (response.status !== 200 || method !== 'GET') {
+      await response.body?.cancel();
+      throw new BridgeBrowserTargetingError('adapter_failed');
     }
     const html = await readBoundedText(response);
     return { html, url: current, status: response.status };
@@ -215,11 +243,14 @@ function isRedirect(status) {
 }
 
 async function readBoundedText(response) {
-  const buffer = await response.arrayBuffer();
-  if (buffer.byteLength > MAX_BODY_BYTES) {
-    throw new BridgeBrowserTargetingError('page_unreadable');
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of response.body) {
+    length += chunk.byteLength;
+    if (length > MAX_BODY_BYTES) throw new BridgeBrowserTargetingError('page_unreadable');
+    chunks.push(chunk);
   }
-  return Buffer.from(buffer).toString('utf8');
+  return Buffer.concat(chunks).toString('utf8');
 }
 
 function parseAttrs(raw) {

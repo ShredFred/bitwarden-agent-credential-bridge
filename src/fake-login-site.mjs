@@ -1,6 +1,7 @@
 import http from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { validateBasicCredentials } from './basic-credentials.js';
+import { HOME_VIEW, LOGIN_VIEW } from './bridge-browser-view.mjs';
 
 const SESSION_COOKIE = 'fake_session';
 
@@ -18,6 +19,7 @@ const SESSION_COOKIE = 'fake_session';
  *   passwordField?: string,
  *   hiddenFields?: Record<string, string>,
  *   challengeMode?: 'none' | 'mfa' | 'captcha',
+ *   stagedLogin?: boolean,
  * }} options
  */
 export async function startFakeLoginSite(options) {
@@ -31,11 +33,37 @@ export async function startFakeLoginSite(options) {
   const passwordField = options.passwordField ?? 'password';
   const hiddenFields = options.hiddenFields ?? Object.create(null);
   const challengeMode = options.challengeMode ?? 'none';
+  const staged = options.stagedLogin === true;
+  const pending = new Set();
+  const passwordPath = '/password';
+  if (staged && (Object.keys(hiddenFields).length || [loginPath, formAction, successPath].includes(passwordPath))) {
+    throw new Error('incompatible_staged_fixture');
+  }
   /** @type {Set<string>} */
   const sessions = new Set();
 
   const server = http.createServer((req, res) => {
     const url = new URL(req.url ?? '/', `http://${host}`);
+    if (staged && url.pathname === passwordPath) {
+      const step = req.headers.cookie?.match(/(?:^|;\s*)fake_step=([\w-]+)/)?.[1];
+      if (!pending.has(step)) return writeFixed(res, 401, 'unauthorized');
+      if (req.method === 'GET') {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        res.end('<form action="/password" method="post"><input type="password" name="' +
+          escapeHtml(passwordField) + '"><button>Login</button></form>');
+        return;
+      }
+      if (req.method !== 'POST') return writeFixed(res, 405, 'method_denied');
+      pending.delete(step);
+      void readBody(req).then((raw) => {
+        const params = new URLSearchParams(raw);
+        if (params.size !== 1 || params.get(passwordField) !== credentials.password) {
+          return writeFixed(res, 401, 'login_failed');
+        }
+        finishLogin(res);
+      }).catch(() => writeFixed(res, 400, 'login_failed'));
+      return;
+    }
     if (req.method === 'GET' && url.pathname === loginPath) {
       if (challengeMode === 'mfa') {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
@@ -47,12 +75,17 @@ export async function startFakeLoginSite(options) {
         res.end('<!doctype html><html><body><div class="recaptcha">bot-check</div></body></html>');
         return;
       }
+      if (staged) {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        res.end(`<form action="${escapeHtml(formAction)}" method="post"><input name="${escapeHtml(usernameField)}" type="email"><button>Next</button></form>`);
+        return;
+      }
       const hiddenHtml = Object.entries(hiddenFields)
         .map(([name, value]) =>
           `<input type="hidden" name="${escapeHtml(name)}" value="${escapeHtml(value)}" />`)
         .join('');
       const body =
-        `<!doctype html><html><body><form method="POST" action="${escapeHtml(formAction)}">` +
+        `<!doctype html><html><body>${LOGIN_VIEW}<form method="POST" action="${escapeHtml(formAction)}">` +
         `<input name="${escapeHtml(usernameField)}" />` +
         `<input name="${escapeHtml(passwordField)}" type="password" />` +
         `${hiddenHtml}<button type="submit">login</button></form></body></html>`;
@@ -64,6 +97,20 @@ export async function startFakeLoginSite(options) {
     if (req.method === 'POST' && url.pathname === formAction) {
       void readBody(req).then((raw) => {
         const params = new URLSearchParams(raw);
+        if (staged) {
+          if (params.size !== 1 || params.get(usernameField) !== credentials.username) {
+            return writeFixed(res, 401, 'login_failed');
+          }
+          const step = randomBytes(32).toString('base64url');
+          pending.clear();
+          pending.add(step);
+          res.writeHead(303, {
+            location: passwordPath,
+            'set-cookie': `fake_step=${step}; Path=/password; HttpOnly; SameSite=Strict`,
+          });
+          res.end();
+          return;
+        }
         for (const [name, expected] of Object.entries(hiddenFields)) {
           if (params.get(name) !== expected) {
             writeFixed(res, 400, 'login_failed');
@@ -80,13 +127,7 @@ export async function startFakeLoginSite(options) {
           writeFixed(res, 403, 'mfa_required');
           return;
         }
-        const token = randomBytes(32).toString('base64url');
-        sessions.add(token);
-        res.writeHead(302, {
-          location: successPath,
-          'set-cookie': `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict`,
-        });
-        res.end();
+        finishLogin(res);
       }).catch(() => writeFixed(res, 400, 'login_failed'));
       return;
     }
@@ -105,12 +146,22 @@ export async function startFakeLoginSite(options) {
         return;
       }
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-      res.end('<!doctype html><html><body><h1>home</h1></body></html>');
+      res.end(`<!doctype html><html><body>${HOME_VIEW}</body></html>`);
       return;
     }
 
     writeFixed(res, 404, 'not_found');
   });
+
+  function finishLogin(res) {
+    const token = randomBytes(32).toString('base64url');
+    sessions.add(token);
+    res.writeHead(302, {
+      location: successPath,
+      'set-cookie': `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict`,
+    });
+    res.end();
+  }
 
   await new Promise((resolve, reject) => {
     server.once('error', reject);
