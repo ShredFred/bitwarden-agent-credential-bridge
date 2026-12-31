@@ -10,6 +10,8 @@ import {
   storeSecretsManagerAccessToken,
   writeSecretsManagerAllowConfig,
 } from './secrets-manager-local-lifecycle.mjs';
+import { validateSecretsManagerAllowConfig } from './secrets-manager-allow-config.mjs';
+import { SM_DEFAULT_ALLOWED_PROJECT_IDS } from './secrets-manager-defaults.mjs';
 import { verifySecretsManagerMachineToken } from './secrets-manager-bws-adapter.mjs';
 
 /** Fake sentinel for JXA --self-test only. Never a live SM token. */
@@ -64,38 +66,42 @@ export function interpretMacosWizardDialog(parsed) {
  *   machineId: string,
  *   token: string,
  *   serverUrl?: string,
+ *   allowedProjectIds?: string[],
  * }} input
  * @param {{
  *   allowPath?: string,
  *   storeToken?: Function,
  *   runSecurity?: Function,
  *   skipVerify?: boolean,
- *   runCommand?: Function,
+ *   clientFactory?: Function,
  * }} [options]
  */
 export async function applySecretsManagerWizardSetup(input, options = {}) {
-  /** @type {{ machine_id: string, server_url?: string }} */
-  const allowInput = { machine_id: input.machineId };
+  const allowInput = {
+    machine_id: input.machineId,
+    allowed_project_ids: input.allowedProjectIds === undefined
+      ? [...SM_DEFAULT_ALLOWED_PROJECT_IDS] : input.allowedProjectIds,
+  };
   if (typeof input.serverUrl === 'string' && input.serverUrl.length > 0) {
     allowInput.server_url = input.serverUrl;
   }
-  const allow = await writeSecretsManagerAllowConfig(allowInput, {
-    allowPath: options.allowPath,
-  });
-  const skipVerify = options.skipVerify === true ||
-    typeof options.storeToken === 'function';
+  const config = validateSecretsManagerAllowConfig({ schema_version: 1, ...allowInput });
+  const skipVerify = typeof options.storeToken === 'function' && !options.clientFactory;
   let projectsListed = null;
   let allowedVisible = null;
   if (!skipVerify) {
     const probe = await verifySecretsManagerMachineToken({
       accessToken: input.token,
-      allowedProjectIds: allow.allowed_project_ids,
-      allowConfig: allow,
-      runCommand: options.runCommand,
+      allowedProjectIds: config.allowed_project_ids,
+      allowConfig: config,
+      clientFactory: options.clientFactory,
     });
     projectsListed = probe.projects_listed;
     allowedVisible = probe.allowed_projects_visible;
   }
+  const allow = await writeSecretsManagerAllowConfig(config, {
+    allowPath: options.allowPath,
+  });
   await storeSecretsManagerAccessToken({
     accessToken: input.token,
     machine_id: allow.machine_id,

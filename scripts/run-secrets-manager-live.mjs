@@ -3,7 +3,7 @@
  * Operator-approved Secrets Manager machine live smoke (Phase 14).
  *
  * Loads machine allowlist + access token, resolves one bound SM secret through
- * bws (or fails closed), and smokes a loopback broker. Never prints tokens or
+ * the SDK (or fails closed), and smokes a loopback broker. Never prints tokens or
  * secret values. authorization_ready stays false. Helper stays vault-free.
  */
 import process from 'node:process';
@@ -109,6 +109,7 @@ if (!process.argv.includes(APPROVAL_FLAG)) {
         async (request) => {
           const credential = await fetchSecretsManagerSecretValue({
             accessToken,
+            deadlineMs: bundle.deadlineMs,
             projectId: request.project_id,
             secretKey: request.secret_key,
             allowConfig: allow,

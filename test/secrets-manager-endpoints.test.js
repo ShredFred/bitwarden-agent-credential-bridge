@@ -8,7 +8,7 @@ import {
   resolveBwsServerOptions,
   SecretsManagerAllowConfigError,
 } from '../src/secrets-manager-allow-config.mjs';
-import { fetchSecretsManagerSecretValue } from '../src/secrets-manager-bws-adapter.mjs';
+import { verifySecretsManagerMachineToken } from '../src/secrets-manager-bws-adapter.mjs';
 
 const PROJECT = 'e186495e-8667-436f-9f78-b49800eba251';
 
@@ -29,28 +29,22 @@ describe('secrets manager endpoints (phase 15)', () => {
       assert.equal(resolved.usesCloudDefault, false);
       assert.equal(resolved.serverUrlArg, 'https://vault.example.test');
 
-      const seen = [];
-      await fetchSecretsManagerSecretValue({
+      let seen;
+      const verified = await verifySecretsManagerMachineToken({
         accessToken: '0.deadbeef-token-value-not-for-logs==',
-        projectId: PROJECT,
-        secretKey: 'demo',
+        allowedProjectIds: [PROJECT],
         allowConfig: loaded,
-        runCommand: async (_exe, args) => {
-          seen.push(args);
-          if (args.includes('list')) {
-            return JSON.stringify([
-              { id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', key: 'demo' },
-            ]);
-          }
-          return JSON.stringify({
-            id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
-            key: 'demo',
-            value: 'SM-FAKE-SENTINEL-VALUE-001',
-          });
+        clientFactory: settings => {
+          seen = settings;
+          return {
+            auth: () => ({ loginAccessToken: async () => {} }),
+            projects: () => ({ get: async id => ({ id, organizationId: PROJECT }) }),
+          };
         },
       });
-      assert.ok(seen[0].includes('--server-url'));
-      assert.ok(seen[0].includes('https://vault.example.test'));
+      assert.equal(verified.allowed_projects_visible, 1);
+      assert.equal(seen.apiUrl, 'https://vault.example.test/api');
+      assert.equal(seen.identityUrl, 'https://vault.example.test/identity');
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
