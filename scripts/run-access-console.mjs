@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as pause } from 'node:timers/promises';
 import { createActionAccess } from '../src/action-access.mjs';
 import { attachAccessConsole } from '../src/access-console.mjs';
+import { attachAccessDesktop, desktopSelfTest } from '../src/access-desktop.mjs';
 
 const profiles = ['sample_work', 'sample_home'].map(project => ({
   project, profile: 'worker', account: project + '_reader', mode: 'read',
@@ -57,19 +58,28 @@ if (process.argv.length === 3 && process.argv[2] === '--demo-client') {
       process.stdout.write(JSON.stringify({ name: JSON.parse(line)[0], input: {} }) + '\n');
     } else break;
   }
-} else if (process.argv.length !== 3 || process.argv[2] !== '--demo') {
-  process.stderr.write('Usage: node scripts/run-access-console.mjs --demo\n');
+} else if (process.argv.length === 3 && process.argv[2] === '--desktop-self-test') {
+  try {
+    process.stdout.write(JSON.stringify(await desktopSelfTest()) + '\n');
+  } catch {
+    process.stderr.write('Desktop self-test unavailable or failed.\n');
+    process.exitCode = 1;
+  }
+} else if (process.argv[2] !== '--demo' ||
+    (process.argv.length !== 3 && !(process.argv.length === 4 && process.argv[3] === '--desktop'))) {
+  process.stderr.write('Usage: node scripts/run-access-console.mjs --demo [--desktop] | --desktop-self-test\n');
   process.exitCode = 1;
 } else {
   const host = createActionAccess({ profiles, approvalTimeoutMs: 60_000 });
+  const desktop = process.argv[3] === '--desktop';
   try {
-    const ui = attachAccessConsole(host);
+    const ui = desktop ? await attachAccessDesktop(host) : attachAccessConsole(host);
     process.stderr.write('Synthetic only. Two 90-second reads and one simulated edit.\n');
     await Promise.allSettled(profiles.map(profile => supervise(host, profile)));
     ui.close();
   } catch {
     host.close();
-    process.stderr.write('Operator terminal required.\n');
+    process.stderr.write(desktop ? 'Desktop unavailable.\n' : 'Operator terminal required.\n');
     process.exitCode = 1;
   }
 }

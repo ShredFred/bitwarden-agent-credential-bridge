@@ -235,6 +235,7 @@ export function createActionAccess({
       if (action.prompt) {
         check(typeof approvalHandler === 'function', 'approval_required');
         job.state = 'awaiting_approval';
+        job.approvalExpiresAt = Math.min(grant.expiresAt, Date.now() + approvalTimeoutMs);
         log(id, grant, action, job.state);
         const preview = Object.freeze({ id, project: grant.project, profile: grant.profile,
           target: action.alias, action: action.name, effect: action.effect,
@@ -381,7 +382,8 @@ export function createActionAccess({
         })),
         jobs: [...jobs.values()].map(j => ({
           id: j.id, project: j.grant.project, profile: j.grant.profile,
-          action: j.action.name, state: j.state, expiresAt: j.grant.expiresAt,
+          action: j.action.name, target: j.action.alias, state: j.state,
+          expiresAt: j.state === 'awaiting_approval' ? j.approvalExpiresAt : j.grant.expiresAt,
         })),
         unresolved: unresolved.slice(),
         isolated: false, helper_vault_free: true,

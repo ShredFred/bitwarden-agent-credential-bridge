@@ -29,6 +29,39 @@ stdin and stderr. An agent's stdio cannot double as the operator terminal.
 | `audit` | Display recent activity. Correlate a job by its ID. |
 | `quit` | Revoke all local grants and close the console. |
 
+## Windows desktop
+
+Use the optional desktop view instead of the terminal on Windows.
+
+```powershell
+node scripts/run-access-console.mjs --demo --desktop
+```
+
+Select one job to inspect the exact project, profile, operation, target and
+expiry. Only a pending preview enables **Approve once** or **Deny**. Select
+**Stop selected job** to cancel one operation, or choose a project and
+**Lock project locally** to close that scope. Closing the window revokes all
+grants, including queued jobs and pending approvals. The last eight unresolved
+deliveries are visible in the lower list. Closing does not reverse a dispatch.
+
+An owner host can import `attachAccessDesktop` from `src/access-desktop.mjs`
+and use `const ui = await attachAccessDesktop(host)` in place of
+`attachAccessConsole(host)`. Await the private startup handshake before
+issuing grants. The fixed Windows PowerShell child receives a value-free
+projection through an inherited pipe. Only bounded job decisions, individual
+stops, project locks and quit events are accepted. There is no HTTP listener,
+file mailbox or command interpreter. The UI shares the operator's OS account,
+so protecting the host account and installation files remains essential.
+Launch errors or broken channels revoke the controller. No fallback supplies
+approval. macOS and Linux retain the terminal interface.
+
+The hidden Windows control test exercises the form's selection, confirmation,
+denial, stop and lock logic without displaying it or launching a real job.
+
+```powershell
+node scripts/run-access-console.mjs --desktop-self-test
+```
+
 Local stop is immediate for admission. Executors must pass the supplied
 AbortSignal through to their operations, recheck it before any outbound work,
 and call `markDispatched()` immediately before sending. A delivered operation
@@ -124,7 +157,7 @@ These controls do not establish `authorization_ready`. The
 remain independent. Test CPU and OS boundaries separately on each target.
 
 ```sh
-node --test test/action-access.test.js test/access-console.test.js
+node --test test/action-access.test.js test/access-console.test.js test/access-desktop.test.js
 ```
 
 The tests cover two real child processes, stream substitution, stale grants,
