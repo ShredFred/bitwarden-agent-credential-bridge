@@ -1,6 +1,7 @@
 @echo off
 setlocal
 cd /d "%~dp0..\..\.."
-node scripts\run-operational-bridge-sm.mjs --i-approve-secrets-manager-machine-resolve
+echo Starting a loopback simulation with generated credentials.
+node scripts\run-operational-bridge.mjs
 if errorlevel 1 pause
 endlocal
