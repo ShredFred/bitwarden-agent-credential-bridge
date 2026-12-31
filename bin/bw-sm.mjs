@@ -6,7 +6,16 @@ import { entryCode } from '../src/sm-secret-entry-workflow.mjs';
 import { executeEntry } from '../scripts/run-sm-secret-entry.mjs';
 import { executeQuery } from '../scripts/run-sm-secret-exists.mjs';
 
+import { runMachineCommand } from '../src/machine-cli.mjs';
+import { runActionsCli } from '../src/action-cli.mjs';
+
 const usage = [
+  'bw-sm doctor [--approve-read]',
+  'bw-sm profile add|remove',
+  'bw-sm device export|compare',
+  'bw-sm rotate --approve-rotation',
+  'bw-sm catalog|mcp|diff',
+  'bw-sm explain|call service_status',
   'bw-sm presets',
   'bw-sm exists <project> <key|prefix:foo_> --approve-read',
   'bw-sm note <project> <key> --approve-read',
@@ -18,6 +27,7 @@ const usage = [
 ];
 
 async function run(argv) {
+  if (['doctor','profile','device','rotate'].includes(argv[0])) return runMachineCommand(argv);
   let request;
   try {
     request = parseOperatorCommand(argv);
@@ -36,8 +46,13 @@ async function run(argv) {
   return executeEntry(form, { ensure: request.cmd === 'ensure', approvedWrite: request.write });
 }
 
-const result = await run(process.argv.slice(2)).catch(error => ({
-  ok: false, code: entryCode(error?.code ?? error?.message, 'operator_failed'),
-}));
-process.stdout.write(JSON.stringify({ ...result, agent_secret_visible: false, authorization_ready: false }) + '\n');
-process.exitCode = result.ok ? 0 : 1;
+const argv = process.argv.slice(2);
+if (['catalog','mcp','diff','call','explain'].includes(argv[0])) {
+  process.exitCode = await runActionsCli(argv);
+} else {
+  const result = await run(argv).catch(error => ({
+    ok: false, code: entryCode(error?.code ?? error?.message, 'operator_failed'),
+  }));
+  process.stdout.write(JSON.stringify({ ...result, agent_secret_visible: false, authorization_ready: false }) + '\n');
+  process.exitCode = result.ok ? 0 : 1;
+}

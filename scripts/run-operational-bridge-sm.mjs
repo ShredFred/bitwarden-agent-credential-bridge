@@ -7,6 +7,7 @@
  * tokens/secrets. authorization_ready stays evidence-driven (default false).
  * LocalService is not required.
  */
+import { operationalOptions, watchOperationalService, machineApproval as APPROVAL_FLAG } from '../src/operational-watch.mjs';
 import process from 'node:process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -31,21 +32,18 @@ import {
   withBwsDiagnostic,
 } from '../src/secrets-manager-bws-adapter.mjs';
 
-const APPROVAL_FLAG = '--i-approve-secrets-manager-machine-resolve';
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-const bindingsPath = process.argv.find((a) => a.startsWith('samples/')) ??
-  'samples/operational/bindings-sm.json';
-
 function emit(payload) {
   process.stdout.write(`${JSON.stringify(withBwsDiagnostic(payload))}\n`);
 }
 
-let bridge;
+let bridge, watch;
 let stopping = false;
 
 async function shutdown(code = 0) {
   if (stopping) return;
   stopping = true;
+  watch?.close();
   if (bridge) {
     await bridge.close().catch(() => {});
   }
@@ -80,10 +78,11 @@ if (!process.argv.includes(APPROVAL_FLAG)) {
   await shutdown(1);
 } else {
   try {
-    const table = await loadOperationalBindingsFile(root, bindingsPath);
-    const aliases = process.argv.slice(2).filter(a => a.startsWith('--alias=')).map(a => a.slice(8));
-    const bindings = selectOperationalBindings(table, aliases);
+    const options = operationalOptions(process.argv.slice(2), true);
+    const table = await loadOperationalBindingsFile(root, options.file);
+    const bindings = selectOperationalBindings(table, options.aliases);
     if (bindings.profile !== 'operational_sm_same_user') throw new OperationalBridgeError('invalid_bindings');
+    watch = await watchOperationalService(options, () => shutdown());
     const scope = buildSecretsManagerLiveScope();
     const timings = [];
     const bundle = await collectSecretsManagerMachineBundle(scope, { timings });
@@ -100,17 +99,11 @@ if (!process.argv.includes(APPROVAL_FLAG)) {
     emit({
       ok: allOk,
       profile: bridge.profile,
-      services: bridge.services.map((s) => ({
-        alias: s.alias,
-        credential_class: s.credential_class,
-        runtime: s.runtime,
-        credential_source: s.credential_source,
-        target_mode: s.target_mode,
-        last_external_contact: s.last_external_contact,
-        isolation: s.isolation,
-        baseUrl: s.baseUrl,
-        ...(s.replayUrl ? { replayUrl: s.replayUrl } : {}),
-      })),
+      services: bridge.services,
+      target_mode: bridge.target_mode,
+      last_external_contact: bridge.last_external_contact,
+      credential_source: bridge.credential_source,
+      isolation: bridge.isolation,
       discoveryUrl: bridge.discoveryUrl,
       smoke,
       timings,

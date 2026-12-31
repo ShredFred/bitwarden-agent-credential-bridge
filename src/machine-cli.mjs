@@ -99,6 +99,7 @@ export async function runMachineCommand(argv) {
       prompt: promptMachineToken,
       verify: verifySecretsManagerMachineToken,
       activate: async () => await question('Type ACTIVATE to replace the local token. Revoke the old token separately in Bitwarden only after verification.') === 'ACTIVATE',
+      refreshAllow: () => loadSecretsManagerAllowConfig(),
       store: storeSecretsManagerAccessToken,
       readBack: async () => (await collect()).accessToken,
     });

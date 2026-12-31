@@ -6,29 +6,30 @@
  * service, then waits for SIGINT/SIGTERM. authorization_ready comes only from
  * the Phase 9e wired Phase 9a evaluator (absent evidence → false).
  */
+import { operationalOptions, watchOperationalService } from '../src/operational-watch.mjs';
 import process from 'node:process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   loadOperationalBindingsFile,
+  selectOperationalBindings,
   startOperationalBridge,
   OperationalBridgeError,
 } from '../src/operational-bridge.mjs';
 import { absentOperationalAuthorizationForPlatform } from '../src/platform-operational-authorization.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-const bindingsPath = process.argv.slice(2).find(a => !a.startsWith('--')) ?? 'samples/operational/bindings.json';
-
 function emit(payload) {
   process.stdout.write(`${JSON.stringify(payload)}\n`);
 }
 
-let bridge;
+let bridge, watch;
 let stopping = false;
 
 async function shutdown(code = 0) {
   if (stopping) return;
   stopping = true;
+  watch?.close();
   if (bridge) {
     await bridge.close().catch(() => {});
   }
@@ -44,13 +45,11 @@ process.once('SIGTERM', () => {
 });
 
 try {
-  const bindings = await loadOperationalBindingsFile(root, bindingsPath);
-  const aliases = process.argv.slice(2).filter(a => a.startsWith('--alias=')).map(a => a.slice(8));
-  if (process.argv.slice(2).some(a => a.startsWith('--') && !a.startsWith('--alias='))) {
-    throw new OperationalBridgeError('invalid_selection');
-  }
+  const options = operationalOptions(process.argv.slice(2));
+  const table = await loadOperationalBindingsFile(root, options.file);
+  const bindings = options.aliases.length ? selectOperationalBindings(table, options.aliases) : table;
+  watch = await watchOperationalService(options, () => shutdown());
   bridge = await startOperationalBridge({
-    aliases: aliases.length ? aliases : undefined,
     repoRoot: root,
     bindings,
   });

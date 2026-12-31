@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { SM_DEFAULT_ALLOWED_PROJECT_IDS } from './secrets-manager-defaults.mjs';
 
 // This format contains only public slots in the reference catalog. No account
@@ -40,7 +41,7 @@ export async function inspectMachine({ runtime, supported, sdk, legacyCli, dialo
     target_mode: 'loopback_simulation', authorization_ready: false };
 }
 
-export async function rotateMachineToken({ allow, aliases, preview, prompt, verify, activate, store, readBack }) {
+export async function rotateMachineToken({ allow, aliases, preview, prompt, verify, activate, refreshAllow, store, readBack }) {
   const status = { activated: false, verified: false, remote_revocation: 'manual_pending' };
   const failed = code => ({ ...status, ok: false, code });
   let phase = 'preview_failed';
@@ -55,6 +56,8 @@ export async function rotateMachineToken({ allow, aliases, preview, prompt, veri
     };
     if (!await check(candidate)) return failed(phase);
     if (await activate() !== true) return failed('cancelled');
+    phase = 'configuration_changed';
+    if (!isDeepStrictEqual(allow, await refreshAllow())) return failed(phase);
     phase = 'activation_unconfirmed';
     status.activated = null;
     await store({ accessToken: candidate, machine_id: allow.machine_id });

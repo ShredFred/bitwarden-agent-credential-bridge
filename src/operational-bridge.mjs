@@ -642,8 +642,7 @@ function startOperationalDiscovery(options) {
     return Promise.reject(new OperationalBridgeError('discovery_bind_failed'));
   }
   const server = http.createServer((req, res) => {
-    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
-    if (req.method === 'GET' && url.pathname === '/status') {
+    if (req.method === 'GET' && req.url === '/status') {
       writeDiscoveryJson(res, {
         ok: true,
         profile: options.profile,
@@ -656,7 +655,7 @@ function startOperationalDiscovery(options) {
       });
       return;
     }
-    if (req.method === 'GET' && url.pathname === '/services') {
+    if (req.method === 'GET' && req.url === '/services') {
       writeDiscoveryJson(res, {
         ok: true,
         profile: options.profile,

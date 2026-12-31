@@ -2,12 +2,9 @@
 /**
  * Guided same-user Secrets Manager setup.
  *
- * Windows: opens a credential window — paste the machine access token as the
- * password. Writes allowlist (MiViA + private-hq) + DPAPI store.
- * macOS: prompts once in the terminal for the token (not echoed), then stores
- * it in the same-user Keychain. Prefer `npm run setup:sm:wizard` for the GUI.
- * Linux: same hidden TTY prompt, then owner-only XDG token file. Prefer
- * `npm run setup:sm:wizard` (zenity/kdialog) when a display is present.
+ * Terminal setup with hidden input. Select a machine allowlist and store
+ * the token using the platform-specific same-user store. Use the separate
+ * wizard for interactive graphical setup with the built-in projects.
  *
  * Never prints the token. LocalService not required.
  */
@@ -60,6 +57,9 @@ if (!process.argv.includes(SM_SETUP_APPROVAL_FLAG)) {
   emit({ ok: false, code: 'unsupported_platform', authorization_ready: false }, 1);
 } else {
   try {
+    if (process.argv.length !== 3 || !input.isTTY || !output.isTTY) {
+      throw new SecretsManagerLifecycleError('interactive_setup_required');
+    }
     output.write('\n=== Bitwarden Secrets Manager setup (same-user) ===\n');
     output.write('1) Machine account token from Bitwarden SM\n');
     output.write('2) Select the project allowlist for this machine\n');

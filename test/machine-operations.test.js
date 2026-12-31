@@ -69,6 +69,7 @@ test('rotation checks candidate before activation and verifies fresh readback', 
     allow: { allowed_project_ids: ids, machine_id: 'unit' }, aliases: ['unit'],
     preview: () => true, activate: () => true, prompt: () => token,
     verify: () => { checks++; return { allowed_projects_visible: ids.length }; },
+    refreshAllow: () => ({ allowed_project_ids: [...ids], machine_id: 'unit' }),
     store: async () => { writes++; }, readBack: () => token,
   };
   for (const option of [{ verify: () => { throw new Error(token); } }, { activate: () => false },
@@ -77,6 +78,12 @@ test('rotation checks candidate before activation and verifies fresh readback', 
     assert.equal(result.activated,false);
     assert(!JSON.stringify(result).includes(token));
     assert.equal(writes,0);
+  }
+  for (const change of [{ machine_id: 'other' }, { allowed_project_ids: [ids[0]] },
+    { server_url: 'https://other.invalid' }]) {
+    const result = await rotateMachineToken({ ...deps, refreshAllow: () => ({ ...deps.allow, ...change }) });
+    assert.equal(result.code, 'configuration_changed');
+    assert.equal(writes, 0);
   }
   checks = 0;
   const ok = await rotateMachineToken(deps);
