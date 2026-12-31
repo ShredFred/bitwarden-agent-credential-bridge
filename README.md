@@ -51,6 +51,17 @@
 
 ---
 
+## Start here
+
+- [Machine setup, profiles, diagnostics, transfer and rotation](docs/machine-operations.md)
+- [Implementation and verification of all 50 work items](docs/roadmap-verification.md)
+- [Agent actions, local MCP, PowerShell and the optional HTTPS pilot](docs/actions.md)
+- [Time limits, decisions, emergency stop and audit](docs/action-access.md)
+
+The operational demo targets local fixtures, including when a machine
+account supplies the credentials. The separate operator-only quota pilot is
+the fixed external read. MCP exposes the synthetic status action only.
+
 ## What this is
 
 A fail-closed credential broker for coding agents. The agent asks to call an
@@ -89,7 +100,7 @@ sequenceDiagram
   actor Agent as Coding agent
   participant Bridge as Bridge / broker
   participant Store as OS token store
-  participant SM as Bitwarden SM (bws)
+  participant SM as Bitwarden SM (SDK)
   participant Up as Upstream
 
   Agent->>Bridge: Allowed request (no secret)
@@ -107,7 +118,7 @@ sequenceDiagram
 | --- | --- |
 | Noise tunnel + pairing token | Same-user broker + SM machine token in DPAPI / Keychain / `0600` |
 | `aac listen` / `aac connect` | Operator CLI + allow-listed policies |
-| Often `bw` password-manager items | Secrets Manager machine account (`bws`) |
+| Often `bw` password-manager items | Secrets Manager machine account (SDK) |
 | `aac run` may inject `AAC_*` env | **`env_inject` is permanently rejected** |
 | Client may receive username/password JSON | Agent never receives plaintext |
 | Provider holds vault access | OS helper research stays **vault-free** |
@@ -151,7 +162,7 @@ Read it: [Agent Credential Manifesto](docs/manifesto.md).
 | --- | --- |
 | HTTP bearer / API-key header / Basic / query | Injects exactly one outbound credential; strips caller forgeries |
 | Browser form-login | Logs in from memory; agent sees an opaque session, not the cookie |
-| Bridge-owned browser | Agent is the *eyes* (field indices, plus screenshots except during password fill). Bridge is the *hands* for secrets. Optional in-process Playwright adapter (not a package dependency; headless default). Never agent CDP |
+| Bridge-owned browser | Agent is the *eyes* (field indices, plus approved, masked screenshot regions). Bridge is the *hands* for secrets. Optional in-process Playwright adapter (not a package dependency; headless default). Never agent CDP |
 | SSH / FTP (loopback) | Dedicated session brokers, allow-listed ops, no `env_inject` |
 
 Unsupported on purpose, and they fail closed: OAuth, interactive MFA, SMS,
@@ -169,78 +180,30 @@ email codes, and process-environment injection.
 
 ## Install on Windows
 
-1. Install [Node.js 20+](https://nodejs.org/) and the
-   [Bitwarden Secrets Manager CLI (`bws`)](https://bitwarden.com/help/secrets-manager-cli/).
-2. In Bitwarden SM: create a **machine account**, grant your projects, create an
-   access token. Do not paste it into chat.
-3. Download `BitwardenAgentCredentialBridge-Setup-*.exe` from GitHub Releases
-   when a release exists, or clone this repo and run `npm run setup:sm:wizard`.
-4. Start Menu → **Bitwarden Agent Bridge Setup** → paste the token locally.
-5. Seed bindings, then start:
+Use the [Windows installer guide](docs/phase15-windows-installer.md) for a reviewed build.
+From source, install Node.js 20+ and run the following local simulation first.
 
 ```powershell
-npm run seed:sm -- --i-approve-secrets-manager-machine-write --prune --smoke --i-approve-secrets-manager-machine-resolve
-npm run start:operational:sm -- --i-approve-secrets-manager-machine-resolve
+npm run seed:sm
+node bin/bw-sm.mjs catalog
+node bin/bw-sm.mjs call service_status
 ```
 
-Human walkthrough: [Windows laptop onboarding](docs/windows-laptop-onboarding.md) ·
-[SM onboarding and import](docs/sm-onboarding-and-import.md)
-
-Uninstall via **Apps & Features**, or `npm run uninstall:sm -- --i-approve-sm-machine-uninstall`.
-
-Do **not** run `seed:sm --prune` against projects that already hold real keys
-unless you intend to replace sample bindings. A second host only needs its own
-machine account and project access.
+These commands need no account. For Secrets Manager, review the SDK terms,
+install pinned dependencies with `npm ci --omit=dev --ignore-scripts` and
+follow the [machine setup guide](docs/machine-operations.md).
 
 ## Install on macOS
 
-1. Install [Node.js 20+](https://nodejs.org/) and the
-   [Bitwarden Secrets Manager CLI (`bws`)](https://bitwarden.com/help/secrets-manager-cli/)
-   (`~/.local/bin/bws`, `/opt/homebrew/bin/bws`, `/usr/local/bin/bws`, or PATH).
-2. In Bitwarden SM: create a **machine account for this Mac**, grant the same
-   projects this machine should resolve, create an access token. Do not paste
-   it into chat. Do not reuse another host's machine token.
-3. From a clone of this repo:
-
-```bash
-npm run setup:sm:wizard
-npm run start:operational:sm -- --i-approve-secrets-manager-machine-resolve
-```
-
-Human walkthrough: [macOS laptop onboarding](docs/macos-laptop-onboarding.md) ·
-[SM onboarding and import](docs/sm-onboarding-and-import.md)
-
-Uninstall: `npm run uninstall:sm -- --i-approve-sm-machine-uninstall` (clears
-allowlist + Keychain item). Revoke the machine token in Bitwarden SM if the
-Mac should lose access.
-
-A signed `.pkg` installer is a later slice.
+Use the [native package guide](docs/native-packaging.md) or the
+[source instructions](docs/agent-macos-install.md). The machine token lives
+in the current user's Keychain. Use a separate machine account per device.
 
 ## Install on Linux
 
-1. Install [Node.js 20+](https://nodejs.org/) and the
-   [Bitwarden Secrets Manager CLI (`bws`)](https://bitwarden.com/help/secrets-manager-cli/)
-   (`~/.local/bin/bws`, `/usr/local/bin/bws`, `/usr/bin/bws`, or PATH).
-2. In Bitwarden SM: create a **machine account for this host**, grant the
-   projects this machine should resolve, create an access token. Do not paste
-   it into chat. Do not reuse another host's machine token.
-3. From a clone of this repo:
-
-```bash
-npm ci
-npm run install:user-path
-npm run setup:sm:wizard
-npm run start:operational:sm -- --i-approve-secrets-manager-machine-resolve
-```
-
-Human walkthrough: [Linux laptop onboarding](docs/linux-laptop-onboarding.md) ·
-[SM onboarding and import](docs/sm-onboarding-and-import.md)
-
-Uninstall: `npm run uninstall:sm -- --i-approve-sm-machine-uninstall` (clears
-allowlist + owner-only token file). Revoke the machine token in Bitwarden SM
-if the host should lose access.
-
-A `.deb` / `.rpm` package is a later slice.
+See [Ubuntu amd64 packaging](docs/native-packaging.md) and
+[Linux setup](docs/agent-linux-install.md). The machine token stays in an
+owner-only local file. The terminal setup supports headless hosts.
 
 ## For agents
 
@@ -256,8 +219,8 @@ phase list:
    (`npm run start:browser:sm`)
 
 Never echo tokens. Never set `BWS_ACCESS_TOKEN` in the user environment.
-Never claim `authorization_ready=true` from SM setup alone. Missing `bws` is
-`bws_missing`, not an authorization failure.
+Never claim `authorization_ready=true` from SM setup alone. Missing SDK support returns
+`sdk_unavailable` and prevents live access.
 
 ## Honest limits
 
@@ -266,8 +229,7 @@ Never claim `authorization_ready=true` from SM setup alone. Missing `bws` is
 - **Loopback-first.** Public sites need a later explicit live gate. Agent
   Playwright-CLI, Chrome extensions, and agent CDP are not the secret path.
 - **No cookie export.** If a task needs the cookie, use an HTTP broker or stop.
-- **No screenshots during password fill.** `GET /screenshot` is allowed before
-  and after login as raw `image/png` (not JSON). `inject_login` and occupied
+- **No screenshots during password fill.** `GET /screenshot` requires a recognized page and a pinned masked region. It returns raw `image/png` (not JSON). `inject_login` and occupied
   password fields return `password_entry_active`. The `fetch` driver cannot
   screenshot.
 - **No MFA solving.** Challenge pages fail closed.
@@ -279,8 +241,7 @@ Phase-by-phase research index: [Research status](docs/research-status.md).
 
 ## Requirements
 
-- Node.js 20+ (default tests are standard-library only — no npm runtime
-  dependencies). Playwright is optional and **not** a package dependency:
+- Node.js 20+ with the pinned SDK for Secrets Manager access. Playwright is optional and **not** a package dependency:
   the repo ships a small page adapter, not a browser. Default driver is
   `fetch`. Install Playwright yourself only if you want `--driver playwright`.
 

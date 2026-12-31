@@ -52,10 +52,7 @@ Preferred on Linux: `npm run setup:sm:wizard` (zenity/kdialog; `0600` XDG file).
 From source:
 
 ```bash
-npm ci
-# Windows bws: PATH or %LOCALAPPDATA%\Programs\Bitwarden\bws.exe
-# macOS bws: PATH, ~/.local/bin/bws, /opt/homebrew/bin/bws, or /usr/local/bin/bws
-# Linux bws: PATH, ~/.local/bin/bws, /usr/local/bin/bws, or /usr/bin/bws
+npm ci --omit=dev --ignore-scripts
 npm run setup:sm:wizard
 # or: npm run setup:sm -- --i-approve-sm-machine-setup
 ```
@@ -84,21 +81,16 @@ Team journey: once SM holds the keys, assign the same machine/project access to
 Miriam or Jessica; they run setup once and do **not** need your local DPAPI
 files.
 
-### D. Seed operational broker class slots (optional harness)
+### D. Verify the local simulation
 
-Bindings in `samples/operational/bindings-sm.json` define broker aliases
-(bearer/header/basic/web/ssh/ftp). Seed creates missing class-slot keys with
-fake harness values, optionally prunes unknowns, then smokes. Prune **keeps**
-keys listed in the local→SM import manifesto so real inventory is not deleted:
-
-```powershell
-npm run seed:sm -- --i-approve-secrets-manager-machine-write --prune --smoke --i-approve-secrets-manager-machine-resolve
-```
+Run `npm run seed:sm`. The command uses generated values and never opens a
+machine store. See [machine operations](machine-operations.md) for the
+separately approved test of a disposable project.
 
 ### E. Start the operational bridge
 
 ```powershell
-npm run start:operational:sm -- --i-approve-secrets-manager-machine-resolve
+npm run start:operational:sm -- --i-approve-secrets-manager-machine-resolve --alias=phq_api
 ```
 
 Or re-verify the full matrix:
@@ -116,26 +108,9 @@ npm run live:sm-matrix -- --i-approve-secrets-manager-machine-resolve
 4. Add a binding row in `samples/operational/bindings-sm.json` (or a private
    overlay file) with matching `alias`, `credential_class`, `policy`, and
    `sm_secret_key` / `sm_secret_key_password`.
-5. Put the real value in SM (UI) **or** agent-blind write:
-
-```powershell
-# value on stdin only — never echoed
-"***" | npm run live:sm-write -- --i-approve-secrets-manager-machine-write --project private-hq --key phq_github_api_bearer
-```
-
-Or open the **agent-callable WinForms dialog** (multi-field, value-free result):
-
-```powershell
-npm run sm:secret-entry -- --i-approve-secrets-manager-machine-write `
-  --form-file samples/operational/sm-secret-entry-klicktipp.json
-```
-
-See [`sm-secret-entry-dialog.md`](sm-secret-entry-dialog.md) for the form schema
-and `npm run sm:secret-exists` so agents can check presence without reading values.
-
-6. Re-run seed **without** inventing new fake values for that key if you only
-   added a binding for an existing SM value — or upsert via write as above.
-7. Start `start:operational:sm` and confirm the new alias smokes.
+5. Use the local entry dialog in [operator instructions](sm-secret-entry-dialog.md).
+6. Confirm the selected alias against its local fixture. No external login
+   is implied by a successful loopback smoke test.
 
 Do **not** store real passwords in the repo. Do **not** put `BWS_ACCESS_TOKEN`
 in agent-visible environment variables.
@@ -147,8 +122,7 @@ If secrets already exist in MiViA / private-hq:
 1. Rename (or recreate) keys to `{project}_{service}_{role}` when practical.
 2. Point bindings at those exact key names.
 3. Prefer `npm run import:local-to-sm` when the source is local DPAPI / `.env`.
-4. Prefer `--prune` only after bindings **and** the local→SM manifesto are
-   complete — prune deletes keys that are in neither list.
+4. Review conflicts individually. Cleanup of local source files is separate.
 
 ## Uninstall / revoke
 

@@ -15,7 +15,7 @@ systemd helper optional research.
 
 ## Quick start
 
-1. Node.js 20+ and `bws` (`~/.local/bin/bws`, `/usr/local/bin/bws`, or PATH)
+1. Node.js 20+ and the pinned SDK
 2. In Bitwarden SM: **new** machine account for this host + token; grant
    projects **MiViA** and **private-hq** (same projects as Windows/macOS,
    different machine account). Empty `project list` means the token works but
@@ -23,10 +23,10 @@ systemd helper optional research.
 3. From the repo:
 
 ```bash
-npm ci
+npm ci --omit=dev --ignore-scripts
 npm run install:user-path
 npm run setup:sm:wizard
-npm run start:operational:sm -- --i-approve-secrets-manager-machine-resolve
+npm run start:operational:sm -- --i-approve-secrets-manager-machine-resolve --alias=phq_api
 ```
 
 Paste the token only into the zenity/kdialog prompt (or the hidden TTY prompt
@@ -40,8 +40,7 @@ stable hostname, never an ISP DHCP fragment (`*.isp.example`). Rename later with
 npm run setup:sm:rename-id -- pc-your-label
 ```
 
-Do **not** run `seed:sm --prune` if those SM projects already hold real keys
-from another machine's import.
+Run `npm run seed:sm` for the synthetic smoke test. No live project is seeded.
 
 ## Uninstall
 
@@ -57,5 +56,5 @@ Also revoke the machine token in Bitwarden SM if this host should lose access.
 |---|---|
 | `npm run start:operational` | Fake harness |
 | `npm run live:sm-matrix` | All SM aliases smoke + exposure |
-| `npm run bw-sm -- ask klicktipp --approve` | Agent-blind secret entry |
+| `npm run bw-sm -- ask klicktipp --approve-write` | Agent-blind secret entry |
 | `npm run live:sm-write -- …` | Agent-blind SM write |

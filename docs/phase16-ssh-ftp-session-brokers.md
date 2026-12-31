@@ -22,10 +22,10 @@ Canonical bindings and naming: [`samples/operational/bindings-sm.json`](../sampl
 
 ```bash
 npm run test:phase16
-# One-time / refresh: seed canonical MiViA+private-hq keys, prune leftovers, smoke
-npm run seed:sm -- --i-approve-secrets-manager-machine-write --prune --smoke --i-approve-secrets-manager-machine-resolve
+# One-time / refresh: check all synthetic fixtures without SM access
+npm run seed:sm
 npm run live:sm-matrix -- --i-approve-secrets-manager-machine-resolve
-npm run start:operational:sm -- --i-approve-secrets-manager-machine-resolve
+npm run start:operational:sm -- --i-approve-secrets-manager-machine-resolve --alias=phq_api
 ```
 
 ## Non-claims
