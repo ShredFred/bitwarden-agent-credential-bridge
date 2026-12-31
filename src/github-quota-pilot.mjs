@@ -81,9 +81,12 @@ export async function runGithubQuotaPilot(argv, {
     if (local.alias !== project || local.prefix !== 'github_pilot' || local.mode !== 'read' ||
         typeof local.projectId !== 'string' || SM_DEFAULT_ALLOWED_PROJECT_IDS.includes(local.projectId)) blocked();
     const id = local.projectId;
-    const isolated = allow => Array.isArray(allow?.allowed_project_ids) &&
-      allow.allowed_project_ids.length === 1 && allow.allowed_project_ids[0] === id;
-    if (!isolated(await loadAllowlist())) blocked();
+    const accountSnapshot = allow => {
+      if (!Array.isArray(allow?.allowed_project_ids) || allow.allowed_project_ids.length !== 1 ||
+          allow.allowed_project_ids[0] !== id || !allow.machine_id) blocked();
+      return JSON.stringify([allow.machine_id, allow.server_url, allow.api_url, allow.identity_url]);
+    };
+    const approvedAccount = accountSnapshot(await loadAllowlist());
     const name = GITHUB_QUOTA.name;
     const action = { name, alias: 'github_quota', effect: 'read', requireApproval: true };
     access = createActionAccess({
@@ -98,7 +101,8 @@ export async function runGithubQuotaPilot(argv, {
           current.projectId !== id || current.mode !== 'read') blocked();
       const bounds = { signal: context.signal, deadlineMs };
       const bundle = await collect(buildSecretsManagerLiveScope(), bounds);
-      if (bundle.evidence?.sm_preflight_passed !== true || !isolated(bundle.allow)) blocked();
+      if (bundle.evidence?.sm_preflight_passed !== true ||
+          accountSnapshot(bundle.allow) !== approvedAccount) blocked();
       context.signal.throwIfAborted();
       const credential = await fetchValue({ ...bounds, accessToken: bundle.accessToken,
         projectId: id, secretKey: key, allowConfig: bundle.allow, requireSingleProject: true });
