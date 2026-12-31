@@ -349,10 +349,12 @@ describe('bridge-owned playwright driver', () => {
   });
 
   it('drives the fake login site with real Playwright when present', async (t) => {
+    const requiredBrowser = process.env.BRIDGE_REQUIRED_BROWSER;
     let playwright;
     try {
       playwright = await import('playwright');
-    } catch {
+    } catch (error) {
+      if (requiredBrowser) throw error;
       t.skip('playwright package is not installed');
       return;
     }
@@ -368,7 +370,7 @@ describe('bridge-owned playwright driver', () => {
         credentials,
         driver: 'playwright',
         playwright,
-        browser: playwright.firefox ? 'firefox' : 'chromium',
+        browser: requiredBrowser || (playwright.firefox ? 'firefox' : 'chromium'),
         headless: true,
       });
       const snap = await (await fetch(`${session.baseUrl}/snapshot`)).json();
@@ -391,7 +393,7 @@ describe('bridge-owned playwright driver', () => {
       assert.equal(injected.logged_in, true);
       assert.equal(JSON.stringify(injected).includes(credentials.password), false);
     } catch (error) {
-      if (error && error.code === 'playwright_launch_failed') {
+      if (!requiredBrowser && error && error.code === 'playwright_launch_failed') {
         t.skip('playwright browsers are not installed');
         return;
       }
