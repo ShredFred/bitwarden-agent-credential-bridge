@@ -10,7 +10,7 @@ const choices = (values) => ({ type: 'string', enum: [...values] });
 const object = (properties = {}, required = Object.keys(properties), additionalProperties = false) =>
   ({ type: 'object', properties, required, additionalProperties });
 const ok = (fields = {}) => object({ ok: { const: true }, ...fields }, ['ok', ...Object.keys(fields)], true);
-const actionErrors = ['access_denied', 'unknown_action', 'unsupported_contract',
+const actionErrors = ['access_denied', 'unknown_action', 'unsupported_contract', 'policy_review_required',
   'invalid_input', 'invalid_response', 'action_failed'];
 
 function frozen(value) {
@@ -184,7 +184,10 @@ export function comparePolicyRights(before, after) {
 }
 
 export function requireReviewedPolicy(approved, candidate) {
-  const result = comparePolicyRights(approved, candidate);
+  let policy;
+  try { policy = validatePolicy(candidate); }
+  catch { throw new Error('policy_review_required'); }
+  const result = comparePolicyRights(approved, policy);
   if (!result.ok || result.review_required) throw new Error('policy_review_required');
-  return validatePolicy(candidate);
+  return policy;
 }

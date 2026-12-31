@@ -40,6 +40,7 @@ test('scoped caller, fixed aliases, project isolation, offline validation and mi
     assert.equal(c.account, 'reader_0');
     count++;
     if (count === 2) throw new Error(sentinel);
+    if (count === 3) return { ...result, service: sentinel };
     return { ...result, more: sentinel };
   } });
   const widened = createActionRuntime({ session, caller, project, candidate: {
@@ -59,11 +60,13 @@ test('scoped caller, fixed aliases, project isolation, offline validation and mi
   assert.equal(count, 0);
   assert.deepEqual(await runtime.call(action, {}), { ok: true, value: result });
   assert.deepEqual(await runtime.call(action, {}), { ok: false, code: 'action_failed' });
+  assert.deepEqual(await runtime.call(action, {}), { ok: false, code: 'invalid_response' });
+  assert.equal(access.audit().filter(e => e.status === 'completed').length, 1);
   assert.ok(!JSON.stringify(access.audit()).includes(sentinel));
   access.lock(project);
   assert.deepEqual(runtime.catalog(), []);
   assert.equal((await runtime.call(action, {})).ok, false);
-  assert.equal(count, 2);
+  assert.equal(count, 3);
 });
 
 test('scoped CLI reads only projected data and rejects ambiguous or free-form tools', () => {
