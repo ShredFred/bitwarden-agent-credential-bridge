@@ -35,6 +35,9 @@ jobs:
       - name: Load the pinned native SDK without authenticating
         run: node -e "if (typeof require('@bitwarden/sdk-napi').BitwardenClient !== 'function') process.exit(1)"
       - run: npm run test:ci
+      - name: Check synthetic loopback memory and teardown
+        if: matrix.node == 24
+        run: node scripts/benchmark-bridge.mjs 500 --max-growth-mib=64
 
   browser:
     name: Required loopback browser / ${{ matrix.engine }}

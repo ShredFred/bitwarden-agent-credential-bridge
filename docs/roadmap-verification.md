@@ -6,7 +6,7 @@ code and local tests exist but an acceptance condition requires an additional
 system, permission or review. **Scoped** identifies a deliberately limited
 capability. The other rows describe local behavior. No row grants access.
 
-## Local verification record
+## Local baseline before the 0.2.0 hardening pass
 
 The test inventory contained 143 files. Both runs used the project's CI mode
 locally, with live probes disabled. Counts include the same cases across
@@ -36,7 +36,21 @@ after 5007 ms and the restart passed. Server, socket and child counts were
 zero before and after the run. RSS increased from 67.6 MB to 237.3 MB.
 In a separate 500-cycle diagnostic with explicit garbage collection every
 100 cycles, heap use stayed between 12 and 13 MB at those checkpoints and
-RSS reached 200 MB. The cause of RSS growth remains open.
+RSS reached 200 MB.
+
+## 0.2.0 hardening
+
+The previous benchmark above records the baseline. With an origin-bound
+one-shot HTTP client for ephemeral loopback services, the controlled
+500-cycle Windows comparison measured 20.1 MB RSS growth versus 169.2 MB
+before. See the [reproduction steps and measurements](loopback-memory.md).
+
+The [single-use SDK process](sm-sdk-transport.md) now checks its permission
+profile and pinned dependencies before the parent dispatches a request.
+The [Windows job](windows-contained-demo.md) binds the synthetic service
+lifetime to its foreground owner. The [Unix test](action-access.md) checks
+a separate client UID against private fixtures on disposable CI runners.
+These proofs cover different conditions. None authorizes a live vault.
 
 ## Setup and service selection
 
