@@ -1,4 +1,5 @@
 import { fork } from 'node:child_process';
+import { sdkWorkerArgs, worker, workerEnvironment } from './sm-sdk-policy.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -141,35 +142,58 @@ export function withBwsDiagnostic(payload) {
 }
 
 const enqueue = createSmQueue();
-const worker = new URL('./sm-sdk-worker.mjs', import.meta.url);
+
 
 async function invokeSdk(request, ctx, write) {
   if (!hasSecretsManagerSdk()) throw new Failure('sdk_unavailable');
   const ms = remainingMs(ctx);
   // Reserve cleanup time, including cancellation of an unresponsive native call.
   const workerContext = { ...ctx, deadlineMs: ctx.deadlineMs - Math.min(250, Math.ceil(ms / 10)) };
-  let child, dispatched = false, response;
+  let child, closed, stopping = false, dispatched = false, response;
   try {
     response = await smPhase(workerContext, 'sdk', () => new Promise((resolve, reject) => {
       child = fork(worker, [], {
-        windowsHide: true,
-        execArgv: [],
+        windowsHide: true, cwd: path.dirname(worker),
+        execArgv: sdkWorkerArgs(),
         stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
-        env: { SystemRoot: process.env.SystemRoot, windir: process.env.windir },
+        env: workerEnvironment(),
       });
-      const fail = () => reject(new Failure('sdk_interrupted'));
-      child.once('error', fail);
-      child.once('exit', fail);
-      child.once('message', resolve);
-      remainingMs(workerContext);
-      dispatched = true;
-      child.send({ request, deadlineMs: workerContext.deadlineMs }, err => { if (err) fail(); });
+      const fail = () => reject(new Failure(dispatched ? 'sdk_interrupted' : 'sdk_unavailable'));
+      closed = new Promise(done => child.once('close', () => { done(); fail(); }));
+      child.on('error', fail);
+      child.once('message', ready => {
+        if (stopping || ready !== 'bridge-sdk-ready-v1' || !child.connected) return fail();
+        try {
+          remainingMs(workerContext);
+          child.once('message', resolve);
+          dispatched = true;
+          child.send({ request, deadlineMs: workerContext.deadlineMs }, err => { if (err) fail(); });
+        } catch { fail(); }
+      });
     }));
+    if (!response || !Array.isArray(response.timings) || typeof response.ok !== 'boolean') {
+      throw new Failure('sdk_interrupted');
+    }
   } catch (e) {
     if (write && dispatched) throw new Failure('write_unconfirmed', 'unknown');
     throw e instanceof Failure ? e : new Failure('sdk_interrupted');
   } finally {
-    if (child && child.exitCode === null) child.kill('SIGKILL');
+    stopping = true;
+    if (child) {
+      if (child.exitCode === null && child.signalCode === null) {
+        try { child.kill('SIGKILL'); } catch { /* wait for close below */ }
+      }
+      // Never release the local operation slot before cleanup or its deadline.
+      let timer;
+      const settled = await Promise.race([closed.then(() => true), new Promise(resolve => {
+        timer = setTimeout(() => resolve(false), Math.max(1, Math.min(250, ctx.deadlineMs - Date.now())));
+      })]);
+      clearTimeout(timer);
+      if (!settled) {
+        if (write && dispatched) throw new Failure('write_unconfirmed', 'unknown');
+        throw new Failure('sdk_interrupted');
+      }
+    }
   }
   if (Array.isArray(ctx.timings)) {
     ctx.timings.push(...response.timings.slice(0, Math.max(0, 128 - ctx.timings.length)));

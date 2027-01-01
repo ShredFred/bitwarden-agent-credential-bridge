@@ -13,10 +13,36 @@ The platform store and operator approval gates still apply. The adapter sends
 one bounded request over an inherited IPC channel to a disposable Node process
 running Bridge code. The SDK runs in that process, without a state file. No
 token, value or note goes in the worker's process arguments or environment.
-The worker inherits no console streams or Node flags. Native logs and SDK
+The worker inherits no console streams or parent Node flags. Native logs and SDK
 exception messages cannot reach the caller through stderr. The parent cancels
 the worker on timeout or abort. This remains a same-user process with no
 claim of isolation from an administrator or a hostile peer under that account.
+
+The parent and child verify the installed SDK against SHA-256 pins for the
+wrapper, schemas, binding loader, two manifests and platform addon. Paths
+must resolve inside this installation. The parent rejects linked files.
+The child uses the [Node permission model](https://nodejs.org/api/permissions.html)
+with exact read grants. The SDK loader probes one missing local addon path
+and, on macOS, one additional missing universal path. A file at either
+probe location prevents startup. There is no Node file-write grant, worker
+thread permission or subprocess permission. Unsupported Node builds fail
+closed. The native addon requires an explicit addon grant.
+
+Before dispatch the child checks its effective Node permissions, loads the
+verified SDK and signals readiness. The parent transfers one request only
+after that signal. A lost write after dispatch has an uncertain outcome.
+A child waiting for its first request exits after ten seconds. Worker cleanup
+uses the remaining operation budget, capped at 250 ms. V8 old-space and
+semi-space limits of 96 and 4 MiB respectively limit JavaScript allocations.
+They do not cap native memory, total RSS or CPU usage.
+
+The SDK's native code, application files and Node installation are trusted.
+These controls cannot confine native code or prevent changes by a concurrent
+privileged writer. They establish neither a network firewall nor a distinct
+OS identity. Keep installation permissions and machine-account scope tight.
+To update the pins, verify each upstream tarball against the npm lock's
+SHA-512 integrity and recompute SHA-256 over the listed files before review.
+Do not place package archives or binaries in this repository.
 
 Cloud endpoints are the default. A validated HTTPS server URL supplies the
 `/api` and `/identity` roots. An explicit HTTPS API and identity pair takes
@@ -100,5 +126,5 @@ against independent writers.
 
 Run `node --test test/sm-sdk.test.js test/sm-sdk-worker.test.js test/sm-operation.test.js`.
 All cases use generated data, isolated temporary config paths and injected
-clients. The IPC test runs a real child with a synthetic replacement SDK.
+clients. The IPC fixture runs a real child with synthetic SDK files and fixture-local pins. A separate installed-SDK test checks readiness and disconnect without logging in.
 No test connects to an operator account or establishes live compatibility.
