@@ -83,7 +83,15 @@ function checkSdkFiles(parent) {
   if (process.platform === 'darwin') {
     // Reject a separately installed universal package before upstream probing.
     try { load.resolve('@bitwarden/sdk-napi-darwin-universal'); }
-    catch (error) { if (error.code === 'MODULE_NOT_FOUND') return; throw error; }
+    catch (error) {
+      if (error.code === 'MODULE_NOT_FOUND') return;
+      // The parent requires a missing package. Newer Node workers can deny
+      // the optional manifest probe before checking existence. This is safe
+      // only in the restricted child, which never grants that package a read.
+      if (!parent && error.code === 'ERR_ACCESS_DENIED' && error.permission === 'FileSystemRead' &&
+          process.permission.has('fs.read', error.resource) === false) return;
+      throw error;
+    }
     check(false);
   }
 }
