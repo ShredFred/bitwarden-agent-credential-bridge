@@ -87,7 +87,7 @@ class ProofClient : ServiceBase {
             var done = Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n");
             pipe.Write(done, 0, done.Length);
             var tools = Rpc(pipe, 2, "tools/list", new {})["result"]["tools"];
-            Check(tools.Length == 1 && tools[0]["name"] == "service_status");
+            Check(tools.Count == 1 && tools[0]["name"] == "service_status");
             ExitCode = 16;
             int id = 3;
             foreach (string name in new [] { "resolve_secret", "edit_policy" }) {
