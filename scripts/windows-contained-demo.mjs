@@ -44,7 +44,9 @@ function expectLine(expected) {
 
 async function start() {
   if (process.platform !== 'win32' || process.argv.length !== 2 || process.stdin.isTTY ||
-      process.env.NODE_OPTIONS || process.execArgv.length) throw new Error();
+      process.env.NODE_OPTIONS || process.execArgv.length !== 2 ||
+      process.execArgv[0] !== '--max-old-space-size=96' ||
+      process.execArgv[1] !== '--max-semi-space-size=4') throw new Error();
   timer = setTimeout(() => process.exit(1), 15000);
   await expectLine('serve');
 

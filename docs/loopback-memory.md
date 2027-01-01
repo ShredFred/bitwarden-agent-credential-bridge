@@ -30,7 +30,12 @@ test grew by 35.0 MB. The median changed from 6.59 to 15.34 ms. The
 tradeoff is more frequent collection on this runtime. Both runs ended
 without live listeners, sockets or child processes.
 
-## Observed locally
+The bounded command on Windows x64, Node 24.13.1, measured a 17.99 ms
+median and 26.02 ms p95 over 500 cycles, with RSS growing from 71.0 MB
+to 85.8 MB. The restart check passed with zero active test sockets,
+listeners and children at both endpoints.
+
+## Transport comparison before applying V8 limits
 
 Windows x64, Node 24.13.1, 500 measured cycles plus one cold cycle in each
 process. Both runs used synthetic values, no explicit garbage collection,

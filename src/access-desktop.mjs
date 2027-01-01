@@ -1,4 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
+import { windowsNativeProbeEnv, WINDOWS_PROBE_TIMEOUT_MS } from './windows-native-probe.mjs';
 import { tmpdir } from 'node:os';
 import { win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -6,6 +7,9 @@ import { promisify } from 'node:util';
 import { attachOperatorDecisions, operatorCommand } from './access-console.mjs';
 
 const script = fileURLToPath(new URL('../scripts/windows-access-console.ps1', import.meta.url));
+// Windows PowerShell can spend over 20s on a clean machine loading WinForms.
+// This applies only to initial UI setup. Approval lifetimes are independent.
+const startupTimeoutMs = WINDOWS_PROBE_TIMEOUT_MS;
 const maxFrame = 128 * 1024;
 const command = /^(?:(?:approve|deny|stop) [0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|lock [a-z][a-z0-9_-]{0,47})$/;
 const failure = () => new Error('desktop_unavailable');
@@ -19,7 +23,7 @@ function launchOptions() {
       '-File', script],
     options: {
       windowsHide: true, cwd: root,
-      env: { SystemRoot: root, windir: root, TEMP: tmpdir(), TMP: tmpdir() },
+      env: windowsNativeProbeEnv(root, tmpdir()),
     },
   };
 }
@@ -28,7 +32,7 @@ export async function desktopSelfTest() {
   const { file, args, options } = launchOptions();
   try {
     const { stdout, stderr } = await promisify(execFile)(file, [...args, '-SelfTest'], {
-      ...options, encoding: 'utf8', timeout: 20_000, maxBuffer: 1024,
+      ...options, encoding: 'utf8', timeout: startupTimeoutMs, maxBuffer: 1024,
     });
     if (stderr || stdout.trim() !== 'desktop_self_test_ok') throw failure();
     return { ok: true, displayed: false };
@@ -64,7 +68,7 @@ export function superviseDesktop(controller, child, { onQuit } = {}) {
     let closed = false, ready = false, buffer = '', refresh, stall;
     let decisions, unsubscribe;
     let displayed = new Set();
-    const startup = setTimeout(close, 20_000);
+    const startup = setTimeout(close, startupTimeoutMs);
     function close() {
       if (closed) return;
       closed = true;

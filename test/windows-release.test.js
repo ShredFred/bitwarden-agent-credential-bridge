@@ -24,3 +24,14 @@ test('hosted Unix runners require a real different-UID action round trip', () =>
   const ci = read('.github/workflows/ci.yml');
   assert.match(ci,/distinct-user:[\s\S]*ubuntu-24.04, macos-latest[\s\S]*prove-action-boundary.mjs --hosted/);
 });
+
+test('the foreground launchers and the CI endurance run share a bounded V8 profile', () => {
+  const limits = '--max-old-space-size=96 --max-semi-space-size=4';
+  const scripts = JSON.parse(read('package.json')).scripts;
+  for (const name of ['bench:bridge', 'start:operational', 'start:operational:sm']) {
+    assert.ok(scripts[name].startsWith('node ' + limits + ' scripts/'));
+  }
+  assert.ok(read('scripts/start-windows-contained-demo.ps1').includes(limits));
+  assert.ok(read('installer/windows/launchers/Start Bridge.cmd').includes(limits));
+  assert.ok(read('.github/workflows/ci.yml').includes('npm run bench:bridge -- 500 --max-growth-mib=64'));
+});
