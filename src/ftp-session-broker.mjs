@@ -1,3 +1,4 @@
+import { recentLog } from './broker-log.mjs';
 import { randomBytes } from 'node:crypto';
 import http from 'node:http';
 import { validateBasicCredentials } from './basic-credentials.js';
@@ -61,7 +62,7 @@ export async function startFtpSessionBroker(options) {
   activeSessions += 1;
   const sensitive = buildSensitive(credentials);
   const logs = [];
-  const rawLog = options.log ?? ((entry) => { logs.push(entry); });
+  const rawLog = options.log ?? recentLog(logs);
   const log = (entry) => {
     rawLog({
       level: entry.level,

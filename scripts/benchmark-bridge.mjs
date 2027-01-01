@@ -9,9 +9,13 @@ import { loadPolicy, withBind, withLoginOrigin } from '../src/policy.js';
 import { fileURLToPath } from 'node:url';
 
 const count = Number(process.argv[2] ?? 30);
+// Optional budget for automated soak checks on the same host/runtime.
+const limit = /^--max-growth-mib=([1-9]\d{0,3})$/.exec(process.argv[3] ?? '');
+const growth_limit_bytes = limit ? Number(limit[1]) * 1024 * 1024 : null;
 function sample() {
   const handles = process.getActiveResourcesInfo();
-  return { rss_bytes: process.memoryUsage().rss,
+  const memory = process.memoryUsage();
+  return { rss_bytes: memory.rss, heap_used_bytes: memory.heapUsed, external_bytes: memory.external,
     servers: handles.filter(k => /TCPServer/i.test(k)).length,
     sockets: handles.filter(k => /TCPSocket/i.test(k)).length,
     children: handles.filter(k => /ProcessWrap/i.test(k)).length };
@@ -40,24 +44,32 @@ async function testAbort() {
 }
 
 try {
-  if (!Number.isInteger(count) || count < 2 || count > 500 || process.argv.length > 3) throw new Error('invalid_count');
+  if (!Number.isInteger(count) || count < 2 || count > 500 || process.argv.length > 4 || (process.argv.length === 4 && !limit)) throw new Error('invalid_count');
   const before = sample();
   const cold = await cycle();
   const times = [];
-  let peak = 0;
-  for (let i = 0; i < count; i++) {
+  let peak = sample().rss_bytes;
+  const checkpoints = [];
+  for (let i = 1; i <= count; i++) {
     times.push(await cycle());
-    peak = Math.max(peak, sample().rss_bytes);
+    const current = sample();
+    peak = Math.max(peak, current.rss_bytes);
+    if (i % Math.ceil(count / 5) === 0 || i === count) {
+      checkpoints.push({ cycle: i, rss_bytes: current.rss_bytes, heap_used_bytes: current.heap_used_bytes });
+    }
   }
   times.sort((a,b) => a-b);
   const hung_cleanup_ms = await testAbort();
   await sleep(100);
   const after = sample();
-  const ok = ['servers','sockets','children'].every(k => after[k] <= before[k]);
+  peak = Math.max(peak, after.rss_bytes);
+  const rss_growth_bytes = after.rss_bytes - before.rss_bytes;
+  const ok = (growth_limit_bytes === null || rss_growth_bytes <= growth_limit_bytes) &&
+    ['servers','sockets','children'].every(k => after[k] <= before[k]);
   console.log(JSON.stringify({ ok, profile: 'synthetic_loopback', samples: count, cold_cycle_ms: cold,
-    median_ms: times.length % 2 ? times[Math.floor(count/2)] : (times[count/2-1] + times[count/2])/2,
+    median_ms: times.length % 2 ? times[Math.floor(count/2)] : Number(((times[count/2-1] + times[count/2])/2).toFixed(3)),
     p95_ms: times[Math.ceil(count*0.95)-1], before, after, peak_sampled_rss_bytes: peak,
-    hung_cleanup_ms, restart_passed: true }));
+    checkpoints, rss_growth_bytes, growth_limit_bytes, hung_cleanup_ms, restart_passed: true }));
   process.exitCode = ok ? 0 : 1;
 } catch {
   console.log(JSON.stringify({ ok: false, code: 'benchmark_failed' }));

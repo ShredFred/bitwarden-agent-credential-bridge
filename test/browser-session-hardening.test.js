@@ -100,6 +100,22 @@ describe('browser session broker hardening', () => {
     }
   });
 
+  it('cancels a chunked response on overflow without reading its tail', async () => {
+    const credentials = { username: 'test_user', password: generateFakeSentinel() };
+    let cancelled = false, chunks = 0;
+    const policy = await basePolicy('http://127.0.0.1:3456');
+    const fetchImpl = async () => new Response(new ReadableStream({
+      pull(controller) {
+        if (chunks++ === 5) controller.close();
+        else controller.enqueue(new Uint8Array(512 * 1024));
+      },
+      cancel() { cancelled = true; },
+    }));
+    await assert.rejects(startBrowserSessionBroker({ policy, credentials, fetchImpl }),
+      { code: 'response_too_large' });
+    assert.equal(cancelled, true);
+  });
+
   it('blocks cross-origin redirects during login', async () => {
     const credentials = { username: 'user_abcdefgh', password: generateFakeSentinel() };
     const site = await startFakeLoginSite({
@@ -108,13 +124,13 @@ describe('browser session broker hardening', () => {
     });
     // Replace form action responses via fetch shim after a successful CSRF parse.
     const realFetch = globalThis.fetch;
-    let posts = 0;
+    let posts = 0, discarded = false;
     const fetchImpl = async (input, init) => {
       const response = await realFetch(input, init);
       if ((init?.method ?? 'GET') === 'POST') {
         posts += 1;
         if (posts === 1) {
-          return new Response(null, {
+          return new Response(new ReadableStream({ cancel() { discarded = true; } }), {
             status: 302,
             headers: { location: 'https://evil.example/steal' },
           });
@@ -133,6 +149,7 @@ describe('browser session broker hardening', () => {
         (error) => error instanceof BrowserSessionBrokerError &&
           error.code === 'cross_origin_redirect',
       );
+      assert.equal(discarded, true);
     } finally {
       await site.close();
     }
