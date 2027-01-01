@@ -70,7 +70,7 @@ public static class BridgeDemoJob {
     $info = [Diagnostics.ProcessStartInfo]::new()
     $info.FileName = (Get-Command -Name node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
     $info.WorkingDirectory = $PSScriptRoot
-    $info.Arguments = 'windows-contained-demo.mjs'
+    $info.Arguments = '--max-old-space-size=96 --max-semi-space-size=4 windows-contained-demo.mjs'
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
     $info.RedirectStandardInput = $true

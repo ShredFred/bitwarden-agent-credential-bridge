@@ -37,7 +37,7 @@ jobs:
       - run: npm run test:ci
       - name: Check synthetic loopback memory and teardown
         if: matrix.node == 24
-        run: node scripts/benchmark-bridge.mjs 500 --max-growth-mib=64
+        run: npm run bench:bridge -- 500 --max-growth-mib=64
 
   browser:
     name: Required loopback browser / ${{ matrix.engine }}

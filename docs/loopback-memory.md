@@ -4,7 +4,7 @@ Run the following command on a development machine to exercise 500 complete
 synthetic HTTP and browser-session startup, request and shutdown cycles.
 
 ```sh
-node scripts/benchmark-bridge.mjs 500 --max-growth-mib=64
+npm run bench:bridge -- 500 --max-growth-mib=64
 ```
 
 The optional limit compares final resident set size with process RSS before
@@ -14,6 +14,21 @@ The deliberate adapter stall also has to time out and allow a fresh start.
 Individual checkpoints, sampled peak RSS, heap usage and external memory help
 distinguish startup cost from continued growth. Peak RSS is sampled between
 cycles, so peaks within individual requests may be higher.
+
+## Runtime limits
+
+The npm foreground commands, Windows foreground launchers and the CI
+benchmark use a 96 MiB V8 old-space limit and 4 MiB semi-spaces. The 64 MiB
+growth check remains independent of those settings. These flags limit
+JavaScript heap regions. Native allocations and total RSS can exceed them.
+Direct invocation with `node scripts/benchmark-bridge.mjs 500` uses that
+Node build's default V8 settings and can serve as a comparison.
+
+On Ubuntu 24.04 in WSL using Node 24.22.3, the revised transport without
+heap limits grew by 148.6 MB over 500 cycles. With both limits the same
+test grew by 35.0 MB. The median changed from 6.59 to 15.34 ms. The
+tradeoff is more frequent collection on this runtime. Both runs ended
+without live listeners, sockets or child processes.
 
 ## Observed locally
 
