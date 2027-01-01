@@ -8,6 +8,7 @@ import { resolveLinuxGuiTool, spawnLinuxDialog } from './linux-sm-dialog.mjs';
  * @param {{
  *   form: { title: string, info?: string, fields: Array<{ sm_key: string, label: string, secret: boolean }> },
  *   timeoutMs?: number,
+ *   deadlineMs?: number,
  *   promptField?: (field: { sm_key: string, label: string, secret: boolean }) => Promise<string | null>,
  * }} options
  */
@@ -33,14 +34,16 @@ export async function collectLinuxSecretEntryValues(options) {
   /** @type {Record<string, string>} */
   const values = {};
   for (const field of form.fields) {
-    const text = `${form.title}\n${field.label}`;
+    const remaining = Math.min(timeoutMs, (options.deadlineMs ?? Infinity) - Date.now());
+    if (remaining <= 0) return { ok: false, code: 'dialog_timeout', values: {} };
+    const text = [field.preview, `${form.project} / ${field.sm_key}`, form.title, field.label]
+      .join('\n').replace(/[<>&]/g, ' ');
     const dialog = gui.kind === 'zenity'
-      ? await spawnLinuxDialog(gui.bin, field.secret
-        ? ['--password', '--title', 'Bitwarden Agent Bridge', '--text', text]
-        : ['--entry', '--title', 'Bitwarden Agent Bridge', '--text', text], timeoutMs)
+      ? await spawnLinuxDialog(gui.bin, ['--entry', ...(field.secret ? ['--hide-text'] : []),
+        '--title', 'Bitwarden Agent Bridge', '--text', text], remaining)
       : await spawnLinuxDialog(gui.bin, field.secret
         ? ['--password', text]
-        : ['--inputbox', text, ''], timeoutMs);
+        : ['--inputbox', text, ''], remaining);
     if (dialog.code !== 0) {
       return Object.freeze({
         ok: false,

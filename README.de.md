@@ -48,6 +48,18 @@
 
 ---
 
+## Einstieg
+
+Der lokale Test `npm run seed:sm` arbeitet ausschließlich mit erzeugten
+Testwerten. `node bin/bw-sm.mjs call service_status` prüft eine simulierte
+Aktion. Der MCP-Anschluss bietet nur diese Aktion an. Der getrennte
+HTTPS-Pilot braucht eine ausdrückliche Freigabe am Gerät.
+
+- [Einrichtung, Projektprofile und Gerätewechsel](docs/machine-operations.md)
+- [Umsetzung und Prüfnachweise für alle 50 Punkte](docs/roadmap-verification.md)
+- [Agentenwerkzeuge und PowerShell](docs/actions.md)
+- [Freigaben und lokale Sperren](docs/action-access.md)
+
 ## Was das ist
 
 Ein fail-closed Credential-Broker für Coding-Agenten. Der Agent darf eine

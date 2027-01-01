@@ -1,3 +1,4 @@
+import { windowsNativeProbeEnv, WINDOWS_PROBE_TIMEOUT_MS } from './windows-native-probe.mjs';
 import { createHash, randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
@@ -46,8 +47,8 @@ export async function verifyWindowsHelperPipeSamePrincipal(input, options = {}) 
   }
   verifyRequestBinding(values);
   if (process.platform !== 'win32') throw new WindowsHelperPipeSessionError('unsupported_platform');
-  const timeoutMs = options.timeoutMs ?? 10000;
-  if (!Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 30000) {
+  const timeoutMs = options.timeoutMs ?? WINDOWS_PROBE_TIMEOUT_MS;
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > WINDOWS_PROBE_TIMEOUT_MS) {
     throw new WindowsHelperPipeSessionError('invalid_timeout');
   }
 
@@ -66,6 +67,12 @@ export async function verifyWindowsHelperPipeSamePrincipal(input, options = {}) 
   }
   const client = connectCallerToPipe(pipeName, values.workspace.nonce, values.requestBytes, timeoutMs);
 
+  // The server can fail before creating its pipe. Keep that fixed error code
+  // instead of waiting for a client which could never connect.
+  server.completion.then(
+    result => { if (result.code !== 0 || result.stderr.length) client.abort(); },
+    () => client.abort(),
+  );
   let results;
   try {
     results = await withTimeout(Promise.allSettled([client.completion, server.completion]), timeoutMs, () => {
@@ -206,7 +213,7 @@ function startServer(spawnImpl, pipeName, clientPid, callerPid, workspace, launc
     workspace.root,
   ], {
     cwd: workspace.root,
-    env: { SystemRoot: systemRoot, WINDIR: systemRoot, TEMP: workspace.root, TMP: workspace.root },
+    env: windowsNativeProbeEnv(systemRoot, workspace.root),
     windowsHide: true,
     stdio: [launcherFd, 'pipe', 'pipe'],
   }, 'probe_start_failed');
@@ -242,8 +249,9 @@ function connectCallerToPipe(pipeName, nonce, requestBytes, timeoutMs) {
     activeSocket = socket;
     let response = '';
     socket.setEncoding('utf8');
-    socket.setTimeout(Math.min(1000, timeoutMs));
+    let connected = false;
     socket.once('connect', () => {
+      connected = true;
       const length = requestBytes.byteLength.toString(16).padStart(8, '0');
       socket.write(Buffer.concat([
         Buffer.from(`${nonce}\n${length}\n`, 'ascii'),
@@ -261,11 +269,11 @@ function connectCallerToPipe(pipeName, nonce, requestBytes, timeoutMs) {
       if (response === 'ok\n' || response === 'ok\r\n') resolveCompletion(true);
       else rejectCompletion(new WindowsHelperPipeSessionError('client_failed'));
     });
-    socket.once('timeout', () => socket.destroy());
-    socket.once('error', () => {
-      socket.destroy();
+    socket.once('error', () => socket.destroy());
+    socket.once('close', () => {
       if (settled) return;
-      if (Date.now() >= deadline) {
+      // Retry only before connecting. Never replay a dispatched request.
+      if (connected || Date.now() >= deadline) {
         settled = true;
         rejectCompletion(new WindowsHelperPipeSessionError('client_failed'));
         return;
@@ -283,12 +291,18 @@ function startBoundedProcess(spawnImpl, executable, args, options, startCode) {
   let stdout = Buffer.alloc(0);
   let stderr = Buffer.alloc(0);
   let overflow = false;
+  let terminated = false;
+  function abort() {
+    if (terminated) return;
+    terminated = true;
+    try { child.kill('SIGKILL'); } catch { /* already closed */ }
+  }
   const completion = new Promise((resolve, reject) => {
     child.once('error', () => reject(new WindowsHelperPipeSessionError(startCode)));
     child.stdout.on('data', (chunk) => {
       if (stdout.byteLength + chunk.byteLength > MAX_PROCESS_OUTPUT_BYTES) {
         overflow = true;
-        try { child.kill('SIGKILL'); } catch { /* bounded failure */ }
+        abort();
         return;
       }
       stdout = Buffer.concat([stdout, chunk]);
@@ -296,12 +310,13 @@ function startBoundedProcess(spawnImpl, executable, args, options, startCode) {
     child.stderr.on('data', (chunk) => {
       if (stderr.byteLength + chunk.byteLength > MAX_PROCESS_OUTPUT_BYTES) {
         overflow = true;
-        try { child.kill('SIGKILL'); } catch { /* bounded failure */ }
+        abort();
         return;
       }
       stderr = Buffer.concat([stderr, chunk]);
     });
     child.once('close', (code) => {
+      terminated = true;
       if (overflow) {
         reject(new WindowsHelperPipeSessionError('process_output_too_large'));
         return;
@@ -312,7 +327,7 @@ function startBoundedProcess(spawnImpl, executable, args, options, startCode) {
   return {
     child,
     completion,
-    abort() { try { child.kill('SIGKILL'); } catch { /* already closed */ } },
+    abort,
   };
 }
 

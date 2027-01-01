@@ -168,10 +168,7 @@ describe('macos SM wizard CLI self-test', () => {
     assert.equal(parsed.machine_id, MACOS_WIZARD_SELF_TEST_MACHINE_ID);
     assert.equal(parsed.authorization_ready, false);
     assert.equal(Object.hasOwn(parsed, 'token'), false);
-    const leftover = await uninstallSecretsManagerLocalState({
-      allowPath: path.join(os.tmpdir(), 'bw-sm-selftest-no-allow.json'),
-      machine_id: MACOS_WIZARD_SELF_TEST_MACHINE_ID,
-    });
-    assert.equal(leftover.token_store_absent, true);
+    // The test must never try to delete a similarly named Keychain entry.
+    assert.equal(parsed.token_store_absent, true);
   });
 });

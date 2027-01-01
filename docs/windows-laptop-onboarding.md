@@ -18,10 +18,10 @@ Human quickstart for this PC. Product overview:
 3. Entweder Release-Setup EXE **oder**:
 
 ```powershell
-npm ci
+npm ci --omit=dev --ignore-scripts
 npm run setup:sm:wizard
-npm run seed:sm -- --i-approve-secrets-manager-machine-write --prune --smoke --i-approve-secrets-manager-machine-resolve
-npm run start:operational:sm -- --i-approve-secrets-manager-machine-resolve
+npm run seed:sm
+npm run start:operational:sm -- --i-approve-secrets-manager-machine-resolve --alias=phq_api
 ```
 
 Self-Host-URLs nur wenn nötig (nicht Default) — siehe Phase-14-Doku / Setup-Wizard.

@@ -14,7 +14,7 @@ LaunchDaemon optional research.
 
 ## Schnellstart (Nutzer)
 
-1. Node.js 20+ and `bws` (`~/.local/bin/bws`, Homebrew, or Bitwarden SM CLI docs)
+1. Node.js 20+ and the pinned SDK
 2. In Bitwarden SM: **new** machine account for this Mac + token; grant
    projects **MiViA** and **private-hq** (same projects as Windows, different
    machine account). Empty `project list` means the token works but the
@@ -25,10 +25,10 @@ Do **not** run `npm run setup:sm:wizard` from `~`. From the repo, or after
 `npm run install:macos-path`, run `setup-sm-wizard` from any directory.
 
 ```bash
-npm ci
+npm ci --omit=dev --ignore-scripts
 npm run install:macos-path
 npm run setup:sm:wizard
-npm run start:operational:sm -- --i-approve-secrets-manager-machine-resolve
+npm run start:operational:sm -- --i-approve-secrets-manager-machine-resolve --alias=phq_api
 ```
 
 Copy the token, then paste with **Cmd-V** into the password prompt and
@@ -43,8 +43,7 @@ an ISP id:
 npm run setup:sm:rename-id -- pc-macos-example
 ```
 
-Do **not** run `seed:sm --prune` if those SM projects already hold real keys
-from the Windows import.
+Run `npm run seed:sm` for the synthetic smoke test. No live project is seeded.
 
 ## Deinstallieren
 
@@ -60,5 +59,5 @@ Also revoke the machine token in Bitwarden SM if this Mac should lose access.
 |---|---|
 | `npm run start:operational` | Fake-Harness |
 | `npm run live:sm-matrix` | Alle SM-Aliase smoke + Exposure |
-| `npm run bw-sm -- ask klicktipp --approve` | Agent-blind secret entry (native dialog) |
+| `npm run bw-sm -- ask klicktipp --approve-write` | Agent-blind secret entry (native dialog) |
 | `npm run live:sm-write -- …` | Agent-blind SM write |

@@ -1,47 +1,27 @@
-# Phase 15: Windows product installer
+# Windows installer
 
-## Build (maintainer)
+Build and release requirements are in [Native packaging](native-packaging.md).
+Use a current x64 Node.js installation (minimum 20). Inno Setup checks the
+interpreter's version, architecture and exit code before writing files.
 
-1. Install [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`ISCC.exe` on PATH).
-2. From repo root on Windows:
+1. Run the reviewed Setup EXE as the intended Windows user. It installs the
+   application for that user and does not change the system PATH.
+2. Open **Bridge CLI** in the Start Menu. The working directory contains
+   `bw-sm.cmd`. Run `bw-sm presets` or `node scripts/run-sm-wizard.mjs --self-test`
+   without a checkout. The self-test constructs the form off-screen and
+   round-trips a synthetic value in a disposable directory.
+3. **Start Bridge Simulation** runs local generated test services in the foreground.
+4. Only for approved Secrets Manager use, review the SDK terms and open
+   **Setup Bridge**. The first run offers a separate SDK download from npm
+   using the packaged lockfile. Offline setup is documented in [Native packaging](native-packaging.md).
+   Enter a machine token only in the local setup window.
+5. For an upgrade, remove the managed SDK first if the lock changed, run
+   the new installer and reinstall the pinned SDK from the new lock.
+   A previous machine-wide installation must be handled separately.
+6. Windows **Apps & Features** runs the uninstaller. It attempts to remove
+   unchanged managed SDK files and the current user's local SM token and
+   allowlist. It does not revoke a remote token. Review any retained files
+   before manual cleanup.
 
-```powershell
-New-Item -ItemType Directory -Force dist\installer | Out-Null
-& "${env:LocalAppData}\Programs\Inno Setup 6\ISCC.exe" installer\windows\bridge-sm.iss
-```
-
-Output: `dist/installer/BitwardenAgentCredentialBridge-Setup-0.1.0.exe`
-
-## Release
-
-GitHub Actions workflow `.github/workflows/windows-installer-release.yml` builds
-on tag `v*` and uploads the Setup EXE.
-
-## User journey
-
-Product overview: [README](../README.md) · [Features](features.md).
-
-1. Install Node.js 20+ (required; not bundled).
-2. Install `bws` (Bitwarden Secrets Manager CLI); PATH optional if it lives at
-   `%LOCALAPPDATA%\Programs\Bitwarden\bws.exe`.
-3. Run Setup EXE → Start Menu **Setup Bridge** → paste machine token.
-4. Cloud default; optional self-host URL in the wizard.
-5. **Start Bridge** from Start Menu.
-6. Uninstall via Apps & Features (also clears local SM token/allowlist).
-
-## Agent journey
-
-See [`agent-windows-install.md`](agent-windows-install.md).
-
-## macOS
-
-From-source wizard: `npm run setup:sm:wizard` (Keychain token,
-`~/.local/bin/bws` / Homebrew paths). Signed `.pkg` remains a later slice. See
-[`macos-laptop-onboarding.md`](macos-laptop-onboarding.md).
-
-## Linux
-
-From-source wizard: `npm run setup:sm:wizard` (owner-only XDG token file,
-zenity/kdialog or TTY). Distro packages remain a later slice. See
-[`linux-laptop-onboarding.md`](linux-laptop-onboarding.md) and
-[`agent-linux-install.md`](agent-linux-install.md).
+No signed Windows executable is claimed. Verify checksums and release
+attestations before running Setup.

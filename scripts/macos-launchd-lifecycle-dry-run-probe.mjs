@@ -17,14 +17,23 @@ const LABEL_ABSENT_STDERR = `Bad request.\nCould not find service "${MACOS_HELPE
 
 if (process.argv.length !== 2 || process.platform !== 'darwin') process.exit(1);
 
+// Fixed exit codes identify the failed stage without including host output.
+let stage = 11;
 try {
   const accountNameAbsent = await dsclSearchEmpty('RecordName', MACOS_HELPER_ACCOUNT);
+  stage = 12;
   const identity = accountNameAbsent ? await selectUnusedIdentity() : failedIdentity();
+  stage = 13;
   const plistAbsent = await isAbsent(PLIST_PATH);
+  stage = 14;
   const binaryAbsent = await isAbsent(MACOS_HELPER_BINARY_PATH);
+  stage = 15;
   const labelUnloaded = await isLabelUnloaded();
+  stage = 16;
   const machServiceUnbound = labelUnloaded && await isMachServiceUnbound();
+  stage = 17;
   const parentsSecure = await parentsAreSecure();
+  stage = 18;
   const result = {
     schema_version: 1,
     account_name_absent: accountNameAbsent,
@@ -40,7 +49,7 @@ try {
   };
   process.stdout.write(`${JSON.stringify(result)}\n`);
 } catch {
-  process.exitCode = 1;
+  process.exitCode = stage;
 }
 
 async function selectUnusedIdentity() {
@@ -106,7 +115,15 @@ async function parentsAreSecure() {
   for (const target of PARENT_PATHS) {
     let cursor = target;
     while (true) {
-      const stat = await fs.lstat(cursor);
+      let stat;
+      try {
+        stat = await fs.lstat(cursor);
+      } catch (error) {
+        // A fresh device may have no helper directory. No secure chain
+        // exists in that case, and there is no permission to make one.
+        if (error?.code === 'ENOENT') return false;
+        throw error;
+      }
       if (stat.isSymbolicLink() || !stat.isDirectory() || stat.uid !== 0 ||
           (stat.mode & 0o022) !== 0 || await hasExtendedAcl(cursor)) {
         return false;
@@ -114,8 +131,9 @@ async function parentsAreSecure() {
       try {
         await fs.access(cursor, fsConstants.W_OK);
         return false;
-      } catch {
-        // Expected: the ordinary caller cannot write the system directory chain.
+      } catch (error) {
+        // Only a permission denial proves the expected lack of write access.
+        if (error?.code !== 'EACCES' && error?.code !== 'EPERM') return false;
       }
       const parent = path.dirname(cursor);
       if (parent === cursor) break;

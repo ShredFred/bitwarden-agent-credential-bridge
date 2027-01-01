@@ -1,23 +1,39 @@
 <#
 .SYNOPSIS
-  Resolve one Bitwarden Secrets Manager secret for HQ scripts (Windows).
+  Invoke an approved Bridge action or resolve one secret for legacy HQ scripts.
 
 .DESCRIPTION
-  Invokes the bridge resolve-sm-secret.mjs entrypoint. Returns the plaintext
+  -Action returns a limited result and never invokes the legacy resolver.
+  -Project and -Key invoke resolve-sm-secret.mjs and return the plaintext
   value to the pipeline only. Never Write-Host / log the value.
 #>
+[CmdletBinding(DefaultParameterSetName='Legacy')]
 param(
-  [Parameter(Mandatory = $true)]
-  [ValidateSet('mivia', 'private-hq')]
+  [Parameter(Mandatory = $true, ParameterSetName = 'Action')]
+  [ValidateSet('service_status')]
+  [string]$Action,
+
+  [Parameter(Mandatory = $true, ParameterSetName = 'Legacy')]
+  [ValidatePattern('^[a-z][a-z0-9_-]{1,31}$')]
   [string]$Project,
 
-  [Parameter(Mandatory = $true)]
+  [Parameter(Mandatory = $true, ParameterSetName = 'Legacy')]
+  [ValidatePattern('^[a-zA-Z][a-zA-Z0-9_.-]{0,127}$')]
   [string]$Key,
 
+  [Parameter(ParameterSetName = 'Legacy')]
+  [ValidateRange(1000,600000)]
+  [int]$TimeoutMs = 90000,
+
+  [Parameter(ParameterSetName = 'Legacy')]
   [string]$BridgeRoot = $env:BITWARDEN_AGENT_BRIDGE_ROOT
 )
 
 $ErrorActionPreference = 'Stop'
+if ($PSCmdlet.ParameterSetName -eq 'Action') {
+  return (& (Join-Path $PSScriptRoot 'Invoke-BridgeAction.ps1') -Action $Action)
+}
+$deadline = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + $TimeoutMs
 
 function Resolve-BridgeRoot {
   param([string]$Hint)
@@ -40,26 +56,33 @@ function Resolve-BridgeRoot {
 
 $BridgeRoot = Resolve-BridgeRoot -Hint $BridgeRoot
 $resolver = Join-Path $BridgeRoot 'scripts\resolve-sm-secret.mjs'
-$node = Get-Command node -ErrorAction SilentlyContinue
+$node = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($null -eq $node) { throw 'node_absent' }
-
-$bwsDir = Join-Path $env:LOCALAPPDATA 'Programs\Bitwarden'
-$env:Path = "$bwsDir;" + $env:Path
 
 $psi = New-Object System.Diagnostics.ProcessStartInfo
 $psi.FileName = $node.Source
-$psi.Arguments = "`"$resolver`" --i-approve-secrets-manager-machine-resolve --project $Project --key $Key"
+$psi.Arguments = "`"$resolver`" --i-approve-secrets-manager-machine-resolve --project $Project --key $Key --deadline-ms $($deadline - 100)"
 $psi.RedirectStandardOutput = $true
 $psi.RedirectStandardError = $true
 $psi.UseShellExecute = $false
 $psi.CreateNoWindow = $true
 $proc = [Diagnostics.Process]::Start($psi)
-$stdout = $proc.StandardOutput.ReadToEnd()
-$stderr = $proc.StandardError.ReadToEnd()
-$proc.WaitForExit()
-if ($proc.ExitCode -ne 0) {
-  $err = if ([string]::IsNullOrWhiteSpace($stderr)) { 'resolve_failed' } else { $stderr.Trim() }
-  throw $err
+try {
+  $readOut = $proc.StandardOutput.ReadToEndAsync()
+  $readErr = $proc.StandardError.ReadToEndAsync()
+  $remaining = [Math]::Max(1, [int]($deadline - [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()))
+  if (-not $proc.WaitForExit($remaining)) {
+    $proc.Kill()
+    throw 'operation_timeout'
+  }
+  $stdout = $readOut.GetAwaiter().GetResult()
+  $stderr = $readErr.GetAwaiter().GetResult().Trim()
+  if ($proc.ExitCode -ne 0) {
+    if ($stderr -cmatch '^[a-z][a-z0-9_]{0,63}$') { throw $stderr }
+    throw 'resolve_failed'
+  }
+  if ([string]::IsNullOrEmpty($stdout)) { throw 'value_empty' }
+  return $stdout
+} finally {
+  $proc.Dispose()
 }
-if ([string]::IsNullOrEmpty($stdout)) { throw 'value_empty' }
-return $stdout

@@ -440,6 +440,7 @@ export async function runLocalToSmImport(options) {
         projectId: entry.project_id,
         secretKey: entry.sm_secret_key,
         secretValue: value,
+        createOnly: true, // Imports never authorize overwriting existing secrets.
         allowConfig: options.allowConfig,
       });
       row.written = true;
@@ -448,6 +449,7 @@ export async function runLocalToSmImport(options) {
       row.code = error instanceof SecretsManagerBwsAdapterError
         ? error.code
         : 'upsert_failed';
+      row.outcome = error instanceof SecretsManagerBwsAdapterError ? error.outcome : 'unknown';
       failed += 1;
       value = undefined;
       results.push(Object.freeze(row));

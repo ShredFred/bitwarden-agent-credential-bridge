@@ -9,6 +9,7 @@ import { createPlaywrightPageAdapter } from '../src/bridge-browser-playwright-ad
 import { BridgeBrowserTargetingError } from '../src/bridge-browser-targeting.mjs';
 import { startFakeLoginSite } from '../src/fake-login-site.mjs';
 import { loadPolicy, withBind, withLoginOrigin } from '../src/policy.js';
+import { HOME_VIEW, LOGIN_VIEW } from '../src/bridge-browser-view.mjs';
 
 const samplePath = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -18,13 +19,14 @@ const samplePath = path.join(
 );
 
 const LOGIN_HTML =
+  '<html><body>' + LOGIN_VIEW +
   '<form method="POST" action="/login">' +
-  '<input name="username" />' +
-  '<input name="password" type="password" />' +
-  '<input type="hidden" name="csrf" value="csrf_token_aa" />' +
-  '<button type="submit">login</button></form>';
+  '<input name="username">' +
+  '<input name="password" type="password">' +
+  '<input type="hidden" name="csrf" value="csrf_token_aa">' +
+  '<button type="submit">login</button></form></body></html>';
 
-const HOME_HTML = '<html><body><h1>home</h1></body></html>';
+const HOME_HTML = '<html><body>' + HOME_VIEW + '</body></html>';
 const ME_JSON = '{"ok":true,"role":"member"}';
 
 async function readPng(url) {
@@ -52,6 +54,9 @@ function makeStubPlaywright(origin) {
   const cookieStore = [];
   const fills = [];
   let passwordValue = '';
+  let dispatch;
+  const frame = { url: () => url };
+  const events = new Set();
   const png = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwADhQGAWjR9awAAAABJRU5ErkJggg==',
     'base64',
@@ -64,24 +69,47 @@ function makeStubPlaywright(origin) {
         if (String(selector).includes('password')) passwordValue = value;
       },
       click: async () => {
-        passwordValue = '';
-        url = `${origin}/home`;
-        html = HOME_HTML;
-        cookieStore.splice(0, cookieStore.length, {
-          name: 'fake_session',
-          value: 'sessiontoken_abcdefghijk',
-        });
+        // WebKit can resolve the click before delivering the navigation.
+        setImmediate(() => void dispatch({
+          request: () => ({
+            method: () => 'POST', url: () => origin + '/login',
+            frame: () => frame, isNavigationRequest: () => true,
+          }),
+          fetch: async () => ({
+            status: () => 303, headers: () => ({ location: '/home' }), dispose: async () => {},
+          }),
+          abort: async () => { stub.aborted = true; },
+          fulfill: async () => {
+            cookieStore.splice(0, cookieStore.length, {
+              name: 'fake_session',
+              value: 'sessiontoken_abcdefghijk',
+            });
+            passwordValue = '';
+            setImmediate(() => { for (const listener of events) listener(frame); });
+          },
+        }));
       },
-      evaluateAll: async () => [passwordValue],
+      evaluateAll: async (cb) => cb([{ value: passwordValue }]),
+      count: async () => stub.missingMask && selector === 'span[data-bridge-mask]' ? 0 : 1,
+      isVisible: async () => true,
+      screenshot: async (options) => {
+        assert.match(selector, /^section\[data-bridge-view=/);
+        assert.equal(options.mask.length, 1);
+        stub.captures++;
+        return png;
+      },
       inputValue: async () => passwordValue,
       first: () => loc,
       getByRole: () => loc,
-      locator: () => loc,
+      locator,
     };
     return loc;
   }
 
   const page = {
+    mainFrame: () => frame,
+    on: (event, listener) => { if (event === 'framenavigated') events.add(listener); },
+    off: (event, listener) => { if (event === 'framenavigated') events.delete(listener); },
     url: () => url,
     content: async () => html,
     goto: async (next) => {
@@ -93,12 +121,15 @@ function makeStubPlaywright(origin) {
         passwordValue = '';
       }
     },
-    screenshot: async () => png,
+    screenshot: async () => assert.fail('must never capture whole page'),
     locator,
     waitForLoadState: async () => {},
   };
 
   const stub = {
+    captures: 0,
+    missingMask: false,
+    setPage: (value) => { html = value; },
     fills,
     cookieStore,
     launchOptions: null,
@@ -107,7 +138,8 @@ function makeStubPlaywright(origin) {
         stub.launchOptions = opts;
         return {
           newContext: async () => ({
-            newPage: async () => page,
+            newPage: async () => page, route: async (_, callback) => { dispatch = callback; },
+            routeWebSocket: async () => {}, on: () => {},
             cookies: async () => cookieStore.map((cookie) => ({ ...cookie })),
             close: async () => {},
           }),
@@ -266,6 +298,12 @@ describe('bridge-owned playwright driver', () => {
       assert.equal(after.loggedIn, 'true');
       assert.equal(after.path, '/home');
       assert.equal(after.bytes.includes(credentials.password), false);
+      stub.missingMask = true;
+      assert.equal((await readPng(session.baseUrl + '/screenshot')).json.error, 'view_denied');
+      stub.missingMask = false;
+      stub.setPage(HOME_HTML.replace('<h1>', '<h1 class="unknown">'));
+      assert.equal((await readPng(session.baseUrl + '/screenshot')).json.error, 'view_denied');
+      assert.equal(stub.captures, 2);
     } finally {
       await session.close();
     }
@@ -349,10 +387,12 @@ describe('bridge-owned playwright driver', () => {
   });
 
   it('drives the fake login site with real Playwright when present', async (t) => {
+    const requiredBrowser = process.env.BRIDGE_REQUIRED_BROWSER;
     let playwright;
     try {
       playwright = await import('playwright');
-    } catch {
+    } catch (error) {
+      if (requiredBrowser) throw error;
       t.skip('playwright package is not installed');
       return;
     }
@@ -368,7 +408,7 @@ describe('bridge-owned playwright driver', () => {
         credentials,
         driver: 'playwright',
         playwright,
-        browser: playwright.firefox ? 'firefox' : 'chromium',
+        browser: requiredBrowser || (playwright.firefox ? 'firefox' : 'chromium'),
         headless: true,
       });
       const snap = await (await fetch(`${session.baseUrl}/snapshot`)).json();
@@ -391,7 +431,7 @@ describe('bridge-owned playwright driver', () => {
       assert.equal(injected.logged_in, true);
       assert.equal(JSON.stringify(injected).includes(credentials.password), false);
     } catch (error) {
-      if (error && error.code === 'playwright_launch_failed') {
+      if (!requiredBrowser && error && error.code === 'playwright_launch_failed') {
         t.skip('playwright browsers are not installed');
         return;
       }

@@ -15,6 +15,12 @@ const SCRIPT_PATH = path.join(
 );
 const MAX_PROBE_SOURCE_BYTES = 64 * 1024;
 const MAX_PROBE_OUTPUT_BYTES = 4096;
+const PROBE_FAILURES = new Map([
+  [11, 'probe_account_failed'], [12, 'probe_identity_failed'],
+  [13, 'probe_plist_failed'], [14, 'probe_binary_failed'],
+  [15, 'probe_label_failed'], [16, 'probe_domain_failed'],
+  [17, 'probe_parent_failed'], [18, 'probe_result_failed'],
+]);
 const BOOLEAN_FIELDS = Object.freeze([
   'account_name_absent',
   'account_uniqueid_candidate_available',
@@ -179,7 +185,8 @@ function executeProbe(sourceBytes) {
       settled = true;
       clearTimeout(timer);
       if (code !== 0 || signal !== null) {
-        reject(new MacosLaunchdLifecycleDryRunError('probe_failed'));
+        const failure = signal === null ? PROBE_FAILURES.get(code) : undefined;
+        reject(new MacosLaunchdLifecycleDryRunError(failure ?? 'probe_failed'));
         return;
       }
       try {

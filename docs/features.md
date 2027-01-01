@@ -10,11 +10,13 @@ is still research. Agent runbooks live separately:
 
 ### Operator experience
 
-- Windows Setup EXE from GitHub Releases, Start Menu **Setup** / **Start**,
-  Apps & Features uninstall.
-- macOS from-source wizard (`npm run setup:sm:wizard`); signed `.pkg` later.
-- Linux from-source wizard (`npm run setup:sm:wizard`, zenity/kdialog or TTY);
-  distro packages later.
+- [Native packaging](native-packaging.md) for Windows, macOS and Ubuntu.
+  Package availability depends on release review, build and signing.
+- [Machine operations](machine-operations.md) for local diagnostics,
+  named project profiles, second-device comparison and token replacement.
+- [Scoped actions](actions.md) for the stdio MCP demo, PowerShell, offline
+  policy review and a separately gated operator-only HTTPS pilot.
+- [Access controller](action-access.md) for session limits and local decisions.
 - One local paste of a Bitwarden Secrets Manager machine token (Windows DPAPI,
   macOS Keychain, or Linux owner-only `0600` file). Cloud SM is the default;
   self-host URLs are optional.
@@ -22,8 +24,8 @@ is still research. Agent runbooks live separately:
   `process.env`.
 - Guided local DPAPI / `.env` → SM import (dry-run default; apply behind an
   explicit write flag). Local purge is a later dedicated gate.
-- Canonical MiViA + private-hq bindings and key naming, with idempotent seed
-  and prune.
+- Canonical MiViA + private-hq bindings and key naming, with a synthetic self-test.
+  Normal setup never seeds a project or removes existing entries.
 
 ### Agent-blind credential use
 
@@ -37,7 +39,7 @@ is still research. Agent runbooks live separately:
   and calls `inject_login` with an empty body. Optional in-process Playwright
   driver (not a package dependency; headless by default, `--headed` for a
   visible window); page, CDP, and cookies never appear on the session handle.
-  Screenshots are allowed except during password fill.
+  Only recognized, masked screenshot regions are eligible.
   Operator/SM start: `npm run start:browser:sm`. Re-read operational ports at
   `http://127.0.0.1:18791/services`.
 - **SSH / FTP** — loopback session brokers with allow-listed ops. Not OpenSSH
@@ -48,7 +50,7 @@ is still research. Agent runbooks live separately:
 - Exposure tests fail if a sentinel appears in responses, logs, errors, or the
   worktree — including percent, form, Base64, and Base64url variants.
 - Stable, value-free error codes (`playwright_absent`, `mfa_required`,
-  `session_material_forbidden`, `bws_missing`, …).
+  `session_material_forbidden`, `sdk_unavailable`, …).
 - `authorization_ready` is compiled from branded platform evidence. SM unlock
   alone cannot set it true. The OS helper stays vault-free.
 
@@ -63,7 +65,7 @@ These are product decisions, not missing tickets:
 | OAuth, interactive MFA, SMS, email codes | Need a later explicit live gate and a different broker |
 | Free CSS / XPath / `eval` in the browser | Prompt-injection / confused deputy |
 | Cookie export / Playwright storage state | Use an HTTP broker or stop |
-| Screenshots during password fill | Occupied password inputs and in-flight `inject_login` return `password_entry_active`. Empty login form and post-login pages may be captured as raw `image/png`, never `png_base64` JSON |
+| Screenshots during password fill | Occupied password inputs and in-flight `inject_login` return `password_entry_active`. Approved regions on recognized pages may be captured as raw `image/png`, never `png_base64` JSON |
 | Personal or company Bitwarden PM as the default | SM machine accounts are the productive path; personal PM is a separate flagged slice |
 | `authorization_ready=true` from install or unlock | Would launder incomplete evidence |
 
@@ -78,11 +80,11 @@ See [Research status](research-status.md) for the phase index.
 
 ## Platform notes
 
-| Platform | Productive SM | Native installer | Distinct-writer research |
+| Platform | Same-user SM | Native installer | Distinct-writer research |
 | --- | --- | --- | --- |
-| Windows | Yes (DPAPI + `bws`) | Yes (Inno Setup) | LocalService ladder |
-| macOS | Yes (Keychain + `bws`, from source) | Not in this slice | LaunchDaemon ladder |
-| Linux | Yes (`0600` XDG file + `bws`, from source) | Not in this slice | systemd system-instance ladder |
+| Windows | Yes (DPAPI + SDK) | Yes (Inno Setup) | LocalService ladder |
+| macOS | Yes (Keychain + SDK) | Build recipe | LaunchDaemon ladder |
+| Linux | Yes (`0600` XDG file + SDK) | Ubuntu package recipe | systemd system-instance ladder |
 
 ## Related docs
 

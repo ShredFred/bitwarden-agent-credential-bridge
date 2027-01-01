@@ -1,3 +1,4 @@
+import { fetchSecretsManagerSecretValues } from './secrets-manager-bws-adapter.mjs';
 import { timingSafeEqual } from 'node:crypto';
 import { types as utilTypes } from 'node:util';
 import {
@@ -96,6 +97,13 @@ export async function resolveSecretsManagerSecret(gate, adapter, request) {
     throw new SecretsManagerResolverError('invalid_adapter');
   }
 
+  const verified = checkRequest(gate, request);
+  const resolved = await adapter(verified);
+  return sanitizeResolvedSecret(resolved, verified.credential_class);
+}
+
+function checkRequest(gate, request) {
+  if (!isSecretsManagerResolverGate(gate)) throw new SecretsManagerResolverError('invalid_gate');
   const allowedFields = new Set([
     'project_id',
     'secret_key',
@@ -137,7 +145,7 @@ export async function resolveSecretsManagerSecret(gate, adapter, request) {
     throw new SecretsManagerResolverError('invalid_request');
   }
 
-  const resolved = await adapter({
+  return Object.freeze({
     project_id: req.project_id.toLowerCase(),
     secret_key: req.secret_key,
     credential_class: req.credential_class,
@@ -145,7 +153,6 @@ export async function resolveSecretsManagerSecret(gate, adapter, request) {
       ? { secret_key_password: req.secret_key_password }
       : {}),
   });
-  return sanitizeResolvedSecret(resolved, req.credential_class);
 }
 
 function sanitizeResolvedSecret(resolved, credentialClass) {
@@ -208,4 +215,50 @@ function exactObject(value, fields, optionalPasswordKey = false) {
     });
   }
   return Object.freeze(snapshot);
+}
+// Gate every binding before the first SDK operation, sharing one lookup per
+// selected project. The caller owns this one startup's map and clears it once
+// the brokers have accepted their inputs. Never cache across separate jobs.
+export async function resolveSmBindings(gate, bindings, bundle, options = {}) {
+  if (!Array.isArray(bindings) || !bindings.length || bindings.length > 16) {
+    throw new SecretsManagerResolverError('invalid_request');
+  }
+  const projects = new Map(), aliases = new Set();
+  for (const binding of bindings) {
+    const { alias, sm_project_id, sm_secret_key, sm_secret_key_password, credential_class } = binding;
+    if (typeof alias !== 'string' || aliases.has(alias)) throw new SecretsManagerResolverError('invalid_request');
+    aliases.add(alias);
+    const req = checkRequest(gate, {
+      project_id: sm_project_id,
+      secret_key: sm_secret_key,
+      credential_class,
+      ...(sm_secret_key_password === undefined ? {} : { secret_key_password: sm_secret_key_password }),
+    });
+    const group = projects.get(req.project_id) ?? { requests: [], keys: new Set() };
+    group.keys.add(req.secret_key);
+    if (req.secret_key_password) group.keys.add(req.secret_key_password);
+    group.requests.push({ alias, req });
+    projects.set(req.project_id, group);
+  }
+  const resolved = new Map();
+  for (const [projectId, { requests, keys }] of projects) {
+    const values = await fetchSecretsManagerSecretValues({
+      accessToken: bundle.accessToken, projectId, secretKeys: [...keys],
+      allowConfig: bundle.allow, deadlineMs: bundle.deadlineMs, signal: options.signal,
+      timings: options.timings, clientFactory: options.clientFactory,
+    });
+    try {
+      for (const { alias, req } of requests) {
+        const first = values.get(req.secret_key);
+        const result = req.secret_key_password
+          ? { username: first, password: values.get(req.secret_key_password) }
+          : { credential: first };
+        resolved.set(alias, Object.freeze({
+          credential_class: req.credential_class,
+          ...sanitizeResolvedSecret(result, req.credential_class),
+        }));
+      }
+    } finally { values.clear(); }
+  }
+  return resolved;
 }

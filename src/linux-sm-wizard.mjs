@@ -17,7 +17,7 @@ async function promptGui(gui, { machineId, bwsOk, timeoutMs }) {
     '--title', 'Bitwarden Agent Bridge',
     '--text', bwsOk
       ? 'Confirm local machine id (not the Bitwarden secret key):'
-      : 'bws CLI missing. Confirm machine id anyway, then install bws:',
+      : 'Install the pinned SDK before continuing.',
     '--entry-text', machineId,
   ], timeoutMs);
   if (idDialog.code !== 0) {

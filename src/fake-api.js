@@ -206,5 +206,6 @@ function closeServer(server) {
       if (err) reject(err);
       else resolve();
     });
+    server.closeAllConnections();
   });
 }

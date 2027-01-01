@@ -36,7 +36,7 @@ export function resolveLinuxGuiTool() {
   return null;
 }
 
-function dialogEnv() {
+export function dialogEnv() {
   /** @type {NodeJS.ProcessEnv} */
   const env = {
     PATH: '/usr/bin:/bin',

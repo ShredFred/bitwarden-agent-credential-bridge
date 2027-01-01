@@ -156,7 +156,6 @@ async function buildOne(tempBase, provisioner) {
     if (payloadList.stderr !== '') {
       throw new MacosProvisionerBootstrapPackageError('payload_list_noise');
     }
-    const payloadFiles = requirePayloadFiles(payloadList.stdout);
     const expanded = path.join(root, 'expanded');
     await executeSilent('/usr/sbin/pkgutil', ['--expand', packagePath, expanded], 15000);
     const names = (await fs.readdir(expanded)).sort();
@@ -164,12 +163,11 @@ async function buildOne(tempBase, provisioner) {
       throw new MacosProvisionerBootstrapPackageError('unexpected_package_members');
     }
     const packageInfo = await fs.readFile(path.join(expanded, 'PackageInfo'), 'utf8');
-    requirePackageInfo(packageInfo, payloadFiles.length);
     const bomResult = await execute('/usr/bin/lsbom', [
       '-p', 'fMUG', path.join(expanded, 'Bom'),
     ], 10000);
     if (bomResult.stderr !== '') throw new MacosProvisionerBootstrapPackageError('bom_noise');
-    requireBom(bomResult.stdout);
+    verifyMacosProvisionerManifest(payloadList.stdout, bomResult.stdout, packageInfo);
     const extracted = path.join(root, 'extracted');
     await fs.mkdir(extracted, { mode: 0o700 });
     await executeSilent('/usr/bin/ditto', [
@@ -230,40 +228,55 @@ function requirePackageInfo(xml, payloadFileCount) {
   if (!valid) throw new MacosProvisionerBootstrapPackageError('invalid_package_info');
 }
 
-function expectedPayloadPaths() {
-  return [
-    '.', './._Library', './Library', './Library/._PrivilegedHelperTools',
-    './Library/PrivilegedHelperTools',
-    `./Library/PrivilegedHelperTools/._${IDENTIFIER}`,
-    `./${PAYLOAD_PATH}`,
-  ];
-}
+const requiredEntries = Object.freeze([
+  '.', './Library', './Library/PrivilegedHelperTools', './' + PAYLOAD_PATH,
+]);
+// AppleDouble metadata is not generated on every host. No other sidecar,
+// duplicate or unnamed file can be part of the archive.
+const metadataEntries = Object.freeze([
+  './._Library', './Library/._PrivilegedHelperTools',
+  './Library/PrivilegedHelperTools/._' + IDENTIFIER,
+]);
 
-function requirePayloadFiles(stdout) {
-  const paths = stdout.trim().split('\n').filter(Boolean).sort();
-  const expected = expectedPayloadPaths().sort();
-  if (paths.join('\n') !== expected.join('\n')) {
-    throw new MacosProvisionerBootstrapPackageError('invalid_payload_file_list');
+function manifestLines(output) {
+  if (typeof output !== 'string' || output.length === 0 || output.includes('\0') ||
+      Buffer.byteLength(output, 'utf8') > 128 * 1024) {
+    throw new MacosProvisionerBootstrapPackageError('invalid_manifest_output');
   }
-  return paths;
+  return output.replace(/\n$/, '').split('\n');
 }
 
-function requireBom(stdout) {
-  const lines = stdout.trim().split('\n').filter(Boolean);
-  const expectedPaths = expectedPayloadPaths().sort();
+// This parser can only reject or return normally. Only the two actual native
+// builds and the separate extracted-tree check can issue a branded package.
+export function verifyMacosProvisionerManifest(payload, bom, xml) {
+  const paths = manifestLines(payload).sort();
+  if (new Set(paths).size !== paths.length) {
+    throw new MacosProvisionerBootstrapPackageError('duplicate_payload_member');
+  }
+  if (paths.some(name => !requiredEntries.includes(name) && !metadataEntries.includes(name))) {
+    throw new MacosProvisionerBootstrapPackageError('unexpected_payload_member');
+  }
+  if (requiredEntries.some(name => !paths.includes(name))) {
+    throw new MacosProvisionerBootstrapPackageError('missing_payload_member');
+  }
+  if (typeof xml !== 'string') throw new MacosProvisionerBootstrapPackageError('invalid_package_info');
+  requirePackageInfo(xml, paths.length);
+  const lines = manifestLines(bom);
   const actualPaths = lines.map((line) => line.split('\t', 1)[0]).sort();
-  const validMetadata = lines.every((line) => {
+  if (actualPaths.join('\n') !== paths.join('\n')) {
+    throw new MacosProvisionerBootstrapPackageError('bom_manifest_mismatch');
+  }
+  for (const line of lines) {
     const parts = line.split('\t');
-    const entryPath = parts[0];
-    const mode = entryPath.endsWith(IDENTIFIER) || entryPath.endsWith(`._${IDENTIFIER}`)
+    const mode = parts[0] === './' + PAYLOAD_PATH || parts[0] === metadataEntries[2]
       ? '-r-xr-xr-x'
       : 'drwxr-xr-x';
-    return parts.length === 4 && parts[1].trim() === mode &&
-      parts[2] === 'root' && parts[3] === 'wheel';
-  });
-  if (actualPaths.join('\n') !== expectedPaths.join('\n') || !validMetadata ||
-      lines.some((line) => /(^|\/)Scripts(\/|\s|$)/.test(line))) {
-    throw new MacosProvisionerBootstrapPackageError('invalid_bom');
+    if (parts.length !== 4 || parts[1].trim() !== mode) {
+      throw new MacosProvisionerBootstrapPackageError('invalid_bom_mode');
+    }
+    if (parts[2] !== 'root' || parts[3] !== 'wheel') {
+      throw new MacosProvisionerBootstrapPackageError('invalid_bom_owner');
+    }
   }
 }
 

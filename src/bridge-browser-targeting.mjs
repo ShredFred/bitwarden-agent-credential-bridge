@@ -20,6 +20,7 @@ export const ALLOWED_AGENT_OPS = Object.freeze([
   'select_targets',
   'inject_login',
   'goto',
+  'read',
   'screenshot',
 ]);
 
@@ -41,14 +42,17 @@ export const AGENT_ERROR_CODES = Object.freeze([
   'playwright_absent',
   'playwright_launch_failed',
   'password_entry_active',
+  'page_unreadable',
   'screenshot_too_large',
   'screenshot_unsupported',
   'sensitive_response_blocked',
   'session_expired',
+  'session_closed',
   'session_material_forbidden',
   'stale_generation',
   'success_path_mismatch',
   'target_kind_mismatch',
+  'view_denied',
 ]);
 
 export const FORBIDDEN_AGENT_OPS = Object.freeze([
@@ -280,6 +284,10 @@ export function assertInjectSafe(liveFacts, authorized, policy) {
   const expectedOrigin = originOf(policy.login_origin);
   if (liveFacts.origin !== expectedOrigin) {
     throw new BridgeBrowserTargetingError('origin_mismatch');
+  }
+  if (liveFacts.path !== policy.login_path ||
+      liveFacts.form_action !== new URL(policy.form_action, expectedOrigin).href) {
+    throw new BridgeBrowserTargetingError('target_kind_mismatch');
   }
   let formOrigin;
   try {

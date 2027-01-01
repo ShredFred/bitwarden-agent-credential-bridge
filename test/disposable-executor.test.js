@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import { afterEach, describe, it } from 'node:test';
@@ -9,6 +10,7 @@ import {
   observeDisposableState,
   prepareDisposableScaffold,
 } from '../src/disposable-executor.mjs';
+import { createWindowsSecurityAdapter } from '../src/windows-security-adapter.mjs';
 import { createDisposableWorkspace } from '../src/disposable-workspace.mjs';
 
 const created = [];
@@ -72,10 +74,11 @@ describe('disposable manifest executor', () => {
     }
   });
 
-  it('rolls back a directory created before a Windows permission-setter failure', { skip: process.platform !== 'win32' }, async () => {
+  it('rolls back a directory when the Windows setter fails after applying the ACL', { skip: process.platform !== 'win32' }, async () => {
     const bytes = Buffer.from('fake permission failure launcher');
     const { workspace, manifest } = await setup(bytes);
     const setterFailure = Object.assign(new Error('synthetic setter failure'), { code: 1 });
+    let hardened;
     await assert.rejects(
       () => executeDisposableManifest({
         workspace,
@@ -83,12 +86,58 @@ describe('disposable manifest executor', () => {
         confirmation: manifest.confirmation,
         launcherBytes: bytes,
         options: {
-          execFileImpl: (_file, _args, _options, callback) => callback(setterFailure, '', ''),
+          execFileImpl: (file, args, options, callback) => {
+            execFile(file, args, options, (error, stdout, stderr) => {
+              // Fail the acknowledgement only after the actual setter has run.
+              if (!error && !stdout && !stderr) hardened = args.at(-2);
+              callback(error ?? setterFailure, stdout, stderr);
+            });
+          },
         },
       }),
       (error) => error instanceof DisposableApplyError && error.code === 'action_failed' && error.rollback === 'completed',
     );
-    await assert.rejects(() => fs.lstat(manifest.payload.paths.config_dir), { code: 'ENOENT' });
+    assert.equal(hardened, manifest.payload.paths.config_dir);
+    await assert.rejects(() => fs.lstat(hardened), { code: 'ENOENT' });
+    assert.ok((await fs.lstat(workspace.marker_path)).isFile());
+  });
+
+  it('respects the actual directory owner when the Windows setter fails before applying the ACL', { skip: process.platform !== 'win32' }, async () => {
+    const bytes = Buffer.from('fake pre-setter failure launcher');
+    const { workspace, manifest } = await setup(bytes);
+    const target = manifest.payload.paths.config_dir;
+    const inspect = createWindowsSecurityAdapter();
+    let inherited;
+    // The initial owner can be the Administrators group on an elevated runner.
+    // Inspect the untouched directory independently, without altering rollback.
+    const failure = await executeDisposableManifest({
+      workspace,
+      manifest,
+      confirmation: manifest.confirmation,
+      launcherBytes: bytes,
+      options: {
+        execFileImpl: (_file, args, _options, callback) => {
+          inspect(args.at(-2)).then(acl => {
+            inherited = acl;
+            callback(new Error('synthetic setter failure'), '', '');
+          }, error => callback(error, '', ''));
+        },
+      },
+    }).catch(error => error);
+    assert.ok(failure instanceof DisposableApplyError);
+    assert.equal(inherited.reparsePoint, false);
+    assert.equal(inherited.writableByOtherUsers, false);
+    if (inherited.ownerCurrentUser) {
+      assert.equal(failure.code, 'action_failed');
+      assert.equal(failure.rollback, 'completed');
+      await assert.rejects(() => fs.lstat(target), { code: 'ENOENT' });
+    } else {
+      assert.equal(failure.code, 'rollback_failed');
+      assert.equal(failure.rollback, 'failed');
+      assert.deepEqual(await fs.readdir(target), []);
+      assert.deepEqual(await inspect(target), inherited);
+    }
+    assert.ok((await fs.lstat(workspace.marker_path)).isFile());
   });
 
   it('restores v1 when an upgrade fails after moving the old launcher', async () => {

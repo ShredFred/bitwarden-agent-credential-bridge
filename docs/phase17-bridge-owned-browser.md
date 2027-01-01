@@ -29,9 +29,13 @@ findable after a lost stdout line.
   snapshot. No credential in the command. The Bridge re-checks origin,
   password `type`, and same-origin form action, then fills from memory
 - After `logged_in=true`, `POST /goto` only on `allowed_paths`
-- `GET /screenshot` — Playwright raw `image/png` except during password fill
-  (`password_entry_active`). Errors stay JSON. `fetch` returns
-  `screenshot_unsupported`
+- `POST /read` with exactly `{"path":"/home"}` on the sample profile returns
+  only `{"ok":true,"state":"ready"}` or the corresponding `busy` state.
+  The typed read is bound to the policy success path. The Bridge checks the
+  final URL and requires the known fixture layout before projecting the enum.
+  The endpoint never accepts HTML, field names, or selectors.
+- `GET /screenshot` — Playwright raw `image/png` for one masked fixture
+  region. Errors stay JSON. `fetch` returns `screenshot_unsupported`.
 - `cookie_list`, `eval`, `cdp`, `fill`, `state_save`, `playwright_cli`, and
   related ops return `session_material_forbidden` or `command_forbidden`
 - Exposure tests scan username, password, hidden-field values, and issued
@@ -48,7 +52,11 @@ findable after a lost stdout line.
 - **playwright** (Phase 17b / 17d) — in-process Playwright owned by the Bridge.
   Same HTTP allow-list. **Headless is the default** and can render pages
   without a window; `--headed` opens a window for a human watching.
-  `GET /screenshot` is allowed on an empty login form and after login.
+  `GET /screenshot` captures the login heading **outside** the form on the
+  empty single-step fixture, or the approved home region after login. A
+  visible mask inside the region is mandatory. The adapter rejects changes
+  to the expected document before or during capture. Unknown layouts, JSON
+  pages and intermediate login stages return `view_denied`.
   Success is raw `image/png` with value-free `x-bridge-logged-in` /
   `x-bridge-path` headers — never `png_base64` in JSON.
   It is forbidden while `inject_login` fills the password and while any
@@ -67,6 +75,14 @@ npx playwright install chromium
 ```
 
 Then start with `--driver playwright` (headless) or `--driver playwright --headed`.
+
+The loopback Playwright adapter limits routed HTTP requests to the main
+frame, exact configured GET paths and one login POST per step. It disables
+page JavaScript, service workers and WebSocket connections and closes extra
+pages. Only a POST's 302/303 to the exact next step or success path can
+become a separate allow-listed GET. This limits application requests.
+It cannot establish host-level egress isolation or public-site approval.
+The [public-profile checklist](public-browser-preflight.md) runs offline.
 
 Raw `playwright-cli`, Chrome extensions, and agent CDP remain forbidden. If a
 task needs cookies or storage state, use the HTTP credential brokers instead
@@ -93,8 +109,7 @@ Optional `--driver playwright` (not a package dependency; fails `playwright_abse
 when Playwright is not installed). Playwright is **headless by default**;
 `--headed` opens a window (Playwright only; invalid with `fetch`).
 Unknown flags such as `--devtools` are `invalid_request`.
-`GET /screenshot` (HTTP, Playwright) is allowed except during password fill;
-the body is `image/png`, not JSON.
+The Playwright screenshot endpoint returns only the masked fixture region.
 
 ## Agent HTTP surface
 
@@ -113,6 +128,7 @@ POST /select_targets   {"generation":1,"username_index":0,"password_index":1,"su
 POST /inject_login     {"generation":1}
 GET  /screenshot
 POST /goto             {"path":"/home"}
+POST /read             {"path":"/home"}
 GET  /screenshot
 ```
 
@@ -137,3 +153,39 @@ those ops. Use the HTTP credential brokers (or stop) instead.
 - Not cookie export, `state-save`, MFA/CAPTCHA solving, or screenshots during
   password fill
 - `authorization_ready` remains false
+
+## Two-step sign-in on the synthetic site
+
+With Playwright Chromium installed, run `node scripts/run-browser-staged-demo.mjs`.
+The foreground demo accepts no arguments. It generates fake credentials and
+prints one JSON handle for the loopback session, then closes at its time limit
+or on Ctrl+C. Send the sequence below to the reported `baseUrl`.
+
+The normal Secrets Manager CLI keeps the single-form flow. For the disposable
+two-step fixture, supply `stagedLogin: true` to both `startFakeLoginSite`
+and `startBridgeOwnedBrowser`. Use `driver: 'playwright'`, a generated
+test credential, and a v5 loopback policy with empty `hidden_fields`.
+The fixed second form at `/password` is private to the adapter. Keep it
+outside `allowed_paths`. The contract advertises `login_mode: "staged"`.
+
+```http
+GET  /snapshot
+POST /select_targets   {"generation":1,"field_index":0,"submit_index":1}
+POST /inject_login     {"generation":1}
+GET  /snapshot
+POST /select_targets   {"generation":3,"field_index":0,"submit_index":1}
+POST /inject_login     {"generation":3}
+POST /read             {"path":"/home"}
+```
+
+Always use the latest snapshot generation. The first step advances to
+`password`. Each selection is single-use and pinned to the observed
+main-frame document. A reload invalidates an earlier selection. Each form
+accepts just its designated field. Unrecognized steps, MFA and CAPTCHA
+terminate the attempt before the next credential is entered. The session
+requires both the fixture session cookie and the known home document to
+mark the fake login complete. This proves only the local simulation.
+
+Run `node --test test/bridge-browser-staged.test.js test/bridge-browser-request-containment.test.js`.
+Set `BRIDGE_REQUIRED_BROWSER` to `chromium`, `firefox`, or `webkit` to
+make the corresponding Playwright installation mandatory.

@@ -218,6 +218,7 @@ describe('inherited read-only launcher transfer', () => {
       [fakeSpawn({ stderr: 'raw SID S-1-5-21', code: 0 }), 'worker_failed'],
       [fakeSpawn({ stdout: 'x'.repeat(2048), code: 0 }), 'invalid_worker_output'],
       [fakeSpawn({ neverCloses: true }), 'worker_timeout'],
+      [fakeSpawn({ neverCloses: true, closeOnKill: true }), 'worker_timeout'],
     ];
     try {
       for (const [spawnImpl, code] of cases) {
@@ -237,7 +238,7 @@ describe('inherited read-only launcher transfer', () => {
   });
 });
 
-function fakeSpawn({ stdout = '', stderr = '', code = 0, neverCloses = false }) {
+function fakeSpawn({ stdout = '', stderr = '', code = 0, neverCloses = false, closeOnKill = false }) {
   return () => {
     const listeners = new Map();
     const stream = (content) => ({
@@ -255,7 +256,7 @@ function fakeSpawn({ stdout = '', stderr = '', code = 0, neverCloses = false }) 
         if (event === 'close' && !neverCloses) setTimeout(() => callback(code), 5);
         return this;
       },
-      kill() {},
+      kill() { if (closeOnKill) listeners.get('close')(null); },
     };
     return child;
   };

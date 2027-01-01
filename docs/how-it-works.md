@@ -36,7 +36,7 @@ flowchart TB
   end
   subgraph operatorStore ["Operator-local, not git"]
     Token["Machine token in DPAPI / Keychain / 0600 file"]
-    Bws["Pinned bws CLI"]
+    Bws["Pinned SDK worker"]
     SM["Bitwarden Secrets Manager"]
   end
   subgraph outbound ["Outbound only"]
@@ -62,8 +62,7 @@ flowchart TB
    `{{password}}` placeholders only.
 3. **Agent call.** The agent asks for an allow-listed HTTP path, browser op, or
    session op. It does not pass the secret.
-4. **Resolve into memory.** The Bridge runs `bws` as a short-lived child with
-   the token supplied out of band, then holds the value in process memory.
+4. **Resolve into memory.** The Bridge passes the request over private IPC to a short-lived SDK worker. Tokens and values stay out of process arguments.
 5. **Inject outbound.** The broker strips caller credential headers, injects
    exactly one value, and fetches or drives the session.
 6. **Sanitize inbound.** Responses, logs, and errors are scanned for the raw
@@ -77,8 +76,8 @@ flowchart TB
 | --- | --- |
 | Remote agent over a Noise tunnel | Same-user local broker; the coding agent is a local caller |
 | Pairing token + `aac listen` / `aac connect` | SM machine token in an OS store + operator CLI flags |
-| Human approve each vault item | Project allowlist + exact policy; no per-request GUI yet |
-| Bitwarden CLI (`bw`) password-manager provider | Secrets Manager CLI (`bws`) machine account |
+| Human approve each vault item | Project allowlist, scoped grants and optional operator approval |
+| Bitwarden CLI (`bw`) password-manager provider | Secrets Manager SDK machine account |
 | `aac run` injects `AAC_*` into a child environment | **Forbidden.** Class `env_inject` is permanently rejected |
 | Return username/password JSON to the client | **Forbidden.** The agent never receives plaintext |
 | Helper / provider holds vault access | OS helper research stays **vault-free**; resolve stays in the Bridge process |

@@ -3,7 +3,32 @@
 All notable changes to this project are documented here. This project follows
 Semantic Versioning while it remains on the experimental 0.x line.
 
-## Unreleased
+## 0.2.0 - Experimental release candidate
+
+### Added
+
+- Scoped local actions and a stdio MCP interface for the simulated service
+  status action, with a matching PowerShell consumer.
+- Session limits, cancellation, local activity history, desktop controls and
+  an operator-only, fixed-target HTTPS pilot.
+- Local project profiles, setup diagnostics, public binding comparison and a
+  guided machine token rotation flow with explicit operator activation.
+- Two-stage browser fixtures with a constrained result and masked views.
+- Cross-platform CI, installer lifecycle checks and artifact verification.
+
+### Upgrade notes
+
+- The default demo is synthetic. The former prune switch is rejected.
+  Disposable writes and cleanup require separate confirmation.
+- Use explicit read and write approvals for entry operations. A read approval
+  cannot open a write prompt. Select SM startup aliases explicitly.
+- Credential operations use the separately installed, pinned native SDK.
+  Review its terms before installation. There is no legacy CLI fallback.
+- This remains an experimental same-user bridge. Live service authorization,
+  separate operating-system principals and provider-side atomic writes are
+  outside the assurances of this release.
+
+## Earlier unreleased work
 
 ### Changed
 

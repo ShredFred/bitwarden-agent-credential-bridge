@@ -3,16 +3,18 @@
  * Foreground operational SM same-user bridge (Phase 14).
  *
  * Requires --i-approve-secrets-manager-machine-resolve. Resolves secrets from
- * Bitwarden Secrets Manager via bws into broker memory only. Never prints
+ * Bitwarden Secrets Manager via SDK into broker memory only. Never prints
  * tokens/secrets. authorization_ready stays evidence-driven (default false).
  * LocalService is not required.
  */
+import { operationalOptions, watchOperationalService, machineApproval as APPROVAL_FLAG } from '../src/operational-watch.mjs';
 import process from 'node:process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   loadOperationalBindingsFile,
   startOperationalBridge,
+  selectOperationalBindings,
   OperationalBridgeError,
 } from '../src/operational-bridge.mjs';
 import { absentOperationalAuthorizationForPlatform } from '../src/platform-operational-authorization.mjs';
@@ -23,30 +25,25 @@ import {
 } from '../src/secrets-manager-token-collector.mjs';
 import {
   buildSecretsManagerResolverGate,
-  resolveSecretsManagerSecret,
+  resolveSmBindings,
 } from '../src/secrets-manager-resolver.mjs';
 import {
-  fetchSecretsManagerSecretValue,
   SecretsManagerBwsAdapterError,
   withBwsDiagnostic,
 } from '../src/secrets-manager-bws-adapter.mjs';
-import { checkBwsAvailable } from '../src/secrets-manager-local-lifecycle.mjs';
 
-const APPROVAL_FLAG = '--i-approve-secrets-manager-machine-resolve';
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-const bindingsPath = process.argv.find((a) => a.startsWith('samples/')) ??
-  'samples/operational/bindings-sm.json';
-
 function emit(payload) {
   process.stdout.write(`${JSON.stringify(withBwsDiagnostic(payload))}\n`);
 }
 
-let bridge;
+let bridge, watch;
 let stopping = false;
 
 async function shutdown(code = 0) {
   if (stopping) return;
   stopping = true;
+  watch?.close();
   if (bridge) {
     await bridge.close().catch(() => {});
   }
@@ -80,104 +77,36 @@ if (!process.argv.includes(APPROVAL_FLAG)) {
   });
   await shutdown(1);
 } else {
-  const bws = await checkBwsAvailable();
-  if (!bws.bws_available) {
-    emit({
-      ok: false,
-      code: 'bws_missing',
-      harness_ready: false,
-      secrets_manager_mode: true,
-      authorization_ready: false,
-      helper_vault_free: true,
-    });
-    await shutdown(1);
-  } else {
-    try {
+  try {
+    const options = operationalOptions(process.argv.slice(2), true);
+    const table = await loadOperationalBindingsFile(root, options.file);
+    const bindings = selectOperationalBindings(table, options.aliases);
+    if (bindings.profile !== 'operational_sm_same_user') throw new OperationalBridgeError('invalid_bindings');
+    watch = await watchOperationalService(options, () => shutdown());
     const scope = buildSecretsManagerLiveScope();
-    const bundle = await collectSecretsManagerMachineBundle(scope);
+    const timings = [];
+    const bundle = await collectSecretsManagerMachineBundle(scope, { timings });
     const resolverGate = buildSecretsManagerResolverGate(scope, bundle.allow);
-    const bindings = await loadOperationalBindingsFile(root, bindingsPath);
-    if (bindings.profile !== 'operational_sm_same_user') {
-      throw new OperationalBridgeError('invalid_bindings');
-    }
-
-    bridge = await startOperationalBridge({
-      repoRoot: root,
-      bindings,
-      resolveSecret: async (binding) => {
-        const needsPair = binding.credential_class === 'http_basic' ||
-          binding.credential_class === 'browser_form_login' ||
-          binding.credential_class === 'ssh' ||
-          binding.credential_class === 'ftp';
-        if (needsPair) {
-          const resolved = await resolveSecretsManagerSecret(
-            resolverGate,
-            async (request) => {
-              const username = await fetchSecretsManagerSecretValue({
-                accessToken: bundle.accessToken,
-                projectId: request.project_id,
-                secretKey: request.secret_key,
-                allowConfig: bundle.allow,
-              });
-              const password = await fetchSecretsManagerSecretValue({
-                accessToken: bundle.accessToken,
-                projectId: request.project_id,
-                secretKey: request.secret_key_password,
-                allowConfig: bundle.allow,
-              });
-              return { username, password };
-            },
-            {
-              project_id: binding.sm_project_id,
-              secret_key: binding.sm_secret_key,
-              credential_class: binding.credential_class,
-              secret_key_password: binding.sm_secret_key_password,
-            },
-          );
-          return {
-            credential_class: binding.credential_class,
-            username: resolved.username,
-            password: resolved.password,
-          };
-        }
-        const resolved = await resolveSecretsManagerSecret(
-          resolverGate,
-          async (request) => {
-            const credential = await fetchSecretsManagerSecretValue({
-              accessToken: bundle.accessToken,
-              projectId: request.project_id,
-              secretKey: request.secret_key,
-              allowConfig: bundle.allow,
-            });
-            return { credential };
-          },
-          {
-            project_id: binding.sm_project_id,
-            secret_key: binding.sm_secret_key,
-            credential_class: binding.credential_class,
-          },
-        );
-        return {
-          credential_class: binding.credential_class,
-          credential: resolved.credential,
-        };
-      },
-    });
+    const resolved = await resolveSmBindings(resolverGate, bindings.bindings, bundle, { timings });
+    try {
+      bridge = await startOperationalBridge({
+        repoRoot: root, bindings, resolveSecret: binding => resolved.get(binding.alias),
+      });
+    } finally { resolved.clear(); }
 
     const smoke = await bridge.smoke();
     const allOk = Object.values(smoke).every(Boolean);
     emit({
       ok: allOk,
       profile: bridge.profile,
-      services: bridge.services.map((s) => ({
-        alias: s.alias,
-        credential_class: s.credential_class,
-        runtime: s.runtime,
-        baseUrl: s.baseUrl,
-        ...(s.replayUrl ? { replayUrl: s.replayUrl } : {}),
-      })),
+      services: bridge.services,
+      target_mode: bridge.target_mode,
+      last_external_contact: bridge.last_external_contact,
+      credential_source: bridge.credential_source,
+      isolation: bridge.isolation,
       discoveryUrl: bridge.discoveryUrl,
       smoke,
+      timings,
       harness_ready: bridge.harness_ready === true && allOk,
       secrets_manager_mode: true,
       machine_id: bundle.machine_id,
@@ -209,6 +138,5 @@ if (!process.argv.includes(APPROVAL_FLAG)) {
       helper_vault_free: true,
     });
     await shutdown(1);
-  }
   }
 }

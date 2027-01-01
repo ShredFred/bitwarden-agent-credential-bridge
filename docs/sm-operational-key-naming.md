@@ -35,10 +35,10 @@ Repo `alias` (what operators start) mirrors that: `phq_web`, `mivia_api`.
 ## Source of truth
 
 [`samples/operational/bindings-sm.json`](../samples/operational/bindings-sm.json)
-lists every alias → project → key(s). Seed/prune from that file:
+lists every alias → project → key(s). Use this separate synthetic self-test:
 
 ```bash
-npm run seed:sm -- --i-approve-secrets-manager-machine-write --prune --smoke --i-approve-secrets-manager-machine-resolve
+npm run seed:sm
 ```
 
 Extend with more service names when you attach real sites (`phq_github_…`);

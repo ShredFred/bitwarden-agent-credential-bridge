@@ -21,25 +21,23 @@ Use this when the user says roughly: **set up the Bridge on this Linux box** /
 ## Do not bundle
 
 - Do **not** silently install Codex, distro packages, or Bitwarden Desktop.
-- If `bws` or Node is missing, tell the user to install them separately.
-- A `.deb` / `.rpm` / Flatpak installer is a later slice.
+- Use Node 20+ and the pinned SDK. See [machine operations](machine-operations.md).
+- See [Ubuntu package instructions](native-packaging.md).
 
 ## From-source path
 
 ```bash
 git clone https://github.com/ShredFred/bitwarden-agent-credential-bridge.git
 cd bitwarden-agent-credential-bridge
-git checkout main
-npm ci
-# bws: PATH, ~/.local/bin/bws, /usr/local/bin/bws, or /usr/bin/bws
+git checkout develop
+npm ci --omit=dev --ignore-scripts
+
 npm run install:user-path
 npm run setup:sm:wizard
-npm run start:operational:sm -- --i-approve-secrets-manager-machine-resolve
+npm run start:operational:sm -- --i-approve-secrets-manager-machine-resolve --alias=phq_api
 ```
 
-Do **not** run `seed:sm --prune` against projects that already hold real
-HQ/MiViA secrets from another machine. This Linux host only needs a **new**
-machine account with access to those projects.
+Run `npm run seed:sm` for the synthetic smoke test. No live project is seeded.
 
 `setup:sm:wizard` uses zenity/kdialog when a display is present. Headless
 hosts can use `npm run setup:sm -- --i-approve-sm-machine-setup` (hidden TTY
@@ -65,8 +63,7 @@ Also revoke the machine token in Bitwarden SM if the host should lose access.
 - Never echo or log the access token or secret values.
 - Never set `BWS_ACCESS_TOKEN` in the user/agent environment for general use.
 - Never claim `authorization_ready=true` from SM setup alone.
-- Missing `bws` is `bws_missing`. `authorization_ready: false` is writer
-  evidence and does not mean the SM CLI failed.
+- Missing SDK support prevents live access.
 - Follow [`sm-onboarding-and-import.md`](sm-onboarding-and-import.md) when
   adding service keys. Use `bw-sm ask` (zenity/kdialog), never chat paste.
 - systemd distinct-writer research is optional and not required for SM resolve.

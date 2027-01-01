@@ -1,3 +1,4 @@
+import { recentLog } from './broker-log.mjs';
 import { randomBytes } from 'node:crypto';
 import http from 'node:http';
 import { validateBasicCredentials } from './basic-credentials.js';
@@ -77,7 +78,7 @@ export async function startBrowserSessionBroker(options) {
 
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
   const logs = [];
-  const rawLog = options.log ?? ((entry) => { logs.push(entry); });
+  const rawLog = options.log ?? recentLog(logs);
   /** @type {Set<string>} */
   const sensitive = buildCredentialSensitiveVariants(credentials);
   const log = (entry) => {
@@ -204,6 +205,7 @@ async function performLogin(ctx) {
   ingestSetCookie(response, jar, sensitive, origin);
 
   while (isRedirect(response.status) && hops < policy.max_redirect_hops) {
+    await response.body?.cancel().catch(() => {});
     const location = response.headers.get('location');
     if (typeof location !== 'string' || location.length < 1) {
       throw new BrowserSessionBrokerError('login_failed');
@@ -230,6 +232,7 @@ async function performLogin(ctx) {
   }
 
   if (isRedirect(response.status)) {
+    await response.body?.cancel().catch(() => {});
     throw new BrowserSessionBrokerError('redirect_hop_exhausted');
   }
 
@@ -306,6 +309,7 @@ async function handleReplay(req, res, ctx) {
     return;
   }
   if (isRedirect(upstream.status)) {
+    await upstream.body?.cancel().catch(() => {});
     writeFixed(res, 502, 'redirect_denied');
     return;
   }
@@ -346,11 +350,22 @@ async function readBoundedText(response) {
       throw new BrowserSessionBrokerError('response_too_large');
     }
   }
-  const buffer = Buffer.from(await response.arrayBuffer());
-  if (buffer.length > MAX_BROWSER_RESPONSE_BODY_BYTES) {
-    throw new BrowserSessionBrokerError('response_too_large');
-  }
-  return buffer.toString('utf8');
+  if (!response.body) return '';
+  const reader = response.body.getReader();
+  let length = 0;
+  const chunks = [];
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return Buffer.concat(chunks, length).toString('utf8');
+      length += value.byteLength;
+      if (length > MAX_BROWSER_RESPONSE_BODY_BYTES) {
+        await reader.cancel().catch(() => {});
+        throw new BrowserSessionBrokerError('response_too_large');
+      }
+      if (value.byteLength) chunks.push(value);
+    }
+  } finally { reader.releaseLock(); }
 }
 
 function assertNoChallenge(text) {
