@@ -1,6 +1,6 @@
 {
   "name": "bitwarden-agent-credential-bridge",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "Fail-closed credential broker so AI agents can use Bitwarden Secrets Manager without receiving plaintext secrets. Experimental research harness — not a production password manager.",
