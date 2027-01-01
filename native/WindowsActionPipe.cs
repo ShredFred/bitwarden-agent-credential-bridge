@@ -27,7 +27,8 @@ internal static class WindowsActionPipe {
     static readonly SecurityIdentifier Self = WindowsIdentity.GetCurrent().User;
     static readonly uint Pid = (uint)Process.GetCurrentProcess().Id;
     const PipeAccessRights ClientRights = PipeAccessRights.ReadData | PipeAccessRights.WriteData |
-        PipeAccessRights.ReadPermissions | PipeAccessRights.Synchronize;
+        // Opening the pipe also checks FILE_READ_ATTRIBUTES on Windows.
+        PipeAccessRights.ReadAttributes | PipeAccessRights.ReadPermissions | PipeAccessRights.Synchronize;
 
     static void Require(bool valid) {
         if (!valid) throw new InvalidOperationException();

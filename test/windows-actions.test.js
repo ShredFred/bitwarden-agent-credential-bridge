@@ -45,6 +45,9 @@ test('Windows MCP compiles, denies the owner, and refuses a mismatched client ev
     const control = spawnSync(powershell, [...powerArgs, '-Command',
       "$ErrorActionPreference='Stop'; $p=[IO.Pipes.NamedPipeClientStream]::new('.', 'Bridge.Actions.v1." +
       info.pipe_pid + "', 'InOut', 'None', 'Identification'); $p.Connect(4000); " +
+      "$rules=$p.GetAccessControl().GetAccessRules($true,$false,[Security.Principal.SecurityIdentifier]); " +
+      "$peer=@($rules | Where-Object { $_.IdentityReference.Value -eq 'S-1-5-21-1-2-3-1234' }); " +
+      "if ($peer.Count -ne 1 -or [int]$peer[0].PipeAccessRights -ne 0x120083) { exit 4 }; " +
       "$p.WriteByte(1); try { if ($p.ReadByte() -ne -1) { exit 3 } } catch [IO.IOException] {} finally { $p.Dispose() }"],
     options);
     assert.equal(control.status, 0, control.stderr);
