@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import process from 'node:process';
 import { describe, it } from 'node:test';
+import { windowsNativeProbeEnv, WINDOWS_PROBE_TIMEOUT_MS } from '../src/windows-native-probe.mjs';
 import { buildWindowsServiceBoundaryPlan } from '../src/windows-service-boundary-plan.mjs';
 import {
   inspectWindowsServiceBoundary,
@@ -28,6 +29,21 @@ const absent = Object.freeze({
 });
 
 describe('Windows service boundary native preflight', () => {
+  it('allows cold PowerShell startup with a bounded deadline and system-only module search', () => {
+    const root = 'C:\\Windows';
+    const temp = 'D:\\test';
+    const env = windowsNativeProbeEnv(root, temp);
+    const system = root + '\\System32';
+    const ps = system + '\\WindowsPowerShell\\v1.0';
+    assert.deepEqual(env, {
+      SystemRoot: root, WINDIR: root, SystemDrive: 'C:', ComSpec: system + '\\cmd.exe',
+      PATH: [system, system + '\\Wbem', ps, root].join(';'),
+      PATHEXT: '.COM;.EXE;.BAT;.CMD', PSModulePath: ps + '\\Modules',
+      TEMP: temp, TMP: temp,
+    });
+    assert.ok(WINDOWS_PROBE_TIMEOUT_MS > 25000 && WINDOWS_PROBE_TIMEOUT_MS <= 60000);
+  });
+
   it('parses only the exact value-free schema and recomputes readiness', () => {
     assert.deepEqual(parseWindowsServiceBoundaryResult(JSON.stringify(absent)), absent);
     const matchingSnapshot = Object.freeze({

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import fs from 'node:fs/promises';
 import process from 'node:process';
 import { describe, it } from 'node:test';
@@ -63,6 +65,35 @@ describe('Windows native helper named-pipe session', () => {
       assert.equal((await fs.readdir(value.workspace.root)).some((name) => name.startsWith('.native-launcher-')), false);
     } finally {
       await cleanup(value.workspace);
+    }
+  });
+
+  it('retains the startup error before pipe creation and terminates an unresponsive worker', {
+    skip: process.platform !== 'win32', timeout: 10000,
+  }, async () => {
+    const { request, ...input } = await fixture();
+    input.requestBytes = request.bytes;
+    try {
+      for (const failEarly of [true, false]) {
+        let kills = 0;
+        function spawnImpl() {
+          const child = Object.assign(new EventEmitter(), {
+            stdout: new PassThrough(), stderr: new PassThrough(),
+            kill() { kills++; child.emit('close', 1); },
+          });
+          if (failEarly) queueMicrotask(() => {
+            child.stderr.write('probe_compile_failed');
+            child.emit('close', 1);
+          });
+          return child;
+        }
+        await assert.rejects(verifyWindowsHelperPipeSamePrincipal(input, { spawnImpl, timeoutMs: 1000 }),
+          error => error instanceof WindowsHelperPipeSessionError &&
+            error.code === (failEarly ? 'probe_compile_failed' : 'session_timeout'));
+        assert.equal(kills, failEarly ? 0 : 1);
+      }
+    } finally {
+      await cleanup(input.workspace);
     }
   });
 

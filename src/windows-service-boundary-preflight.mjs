@@ -1,3 +1,4 @@
+import { windowsNativeProbeEnv, WINDOWS_PROBE_TIMEOUT_MS } from './windows-native-probe.mjs';
 import { execFile } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
@@ -44,12 +45,7 @@ export async function inspectWindowsServiceBoundary(plan) {
   const result = await executeProbe(execFile, powershellPath, [
     '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
     '-File', SCRIPT_PATH, binary.sha256, String(binary.byte_length),
-  ], 10000, {
-    SystemRoot: systemRoot,
-    WINDIR: systemRoot,
-    TEMP: os.tmpdir(),
-    TMP: os.tmpdir(),
-  });
+  ], WINDOWS_PROBE_TIMEOUT_MS, windowsNativeProbeEnv(systemRoot, os.tmpdir()));
   return parseWindowsServiceBoundaryResult(result.stdout, result.stderr);
 }
 
