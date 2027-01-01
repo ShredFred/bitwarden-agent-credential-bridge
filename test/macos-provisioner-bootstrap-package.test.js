@@ -11,9 +11,39 @@ import {
   copyMacosProvisionerBootstrapPackageBytes,
   isMacosProvisionerBootstrapPackage,
   MacosProvisionerBootstrapPackageError,
+  verifyMacosProvisionerManifest,
 } from '../src/macos-provisioner-bootstrap-package.mjs';
 
 describe('non-installing macOS provisioner bootstrap package', () => {
+  it('requires all effective files and cross-checks each AppleDouble variant with the BOM and package info', () => {
+    const id = 'de.frederikstadler.bitwarden-agent-credential-bridge.lifecycle-provisioner';
+    const dir = './Library/PrivilegedHelperTools';
+    const core = ['.', './Library', dir, dir + '/' + id];
+    const sidecars = ['./._Library', './Library/._PrivilegedHelperTools', dir + '/._' + id];
+    const makeBom = paths => paths.map(name => name + '\t' +
+      (name.endsWith(id) ? '-r-xr-xr-x' : 'drwxr-xr-x') + '\troot\twheel\n').join('');
+    const info = count => '<pkg-info identifier="' + id + '" version="0.1.0" install-location="/" auth="root">' +
+      '<payload numberOfFiles="' + count + '"/><bundle-version/><upgrade-bundle/><update-bundle/>' +
+      '<atomic-update-bundle/><strict-identifier/><relocate/></pkg-info>';
+    const list = names => names.join('\n') + '\n';
+    for (let mask = 0; mask < 8; mask++) {
+      const paths = [...core, ...sidecars.filter((_, n) => mask & (1 << n))];
+      verifyMacosProvisionerManifest(list(paths), makeBom([...paths].reverse()), info(paths.length));
+    }
+    const invalid = (names, bom = makeBom(names), xml = info(names.length)) =>
+      assert.throws(() => verifyMacosProvisionerManifest(list(names), bom, xml),
+        error => error instanceof MacosProvisionerBootstrapPackageError && !error.message.includes(id));
+    for (const extra of ['unexpected', './._Other', './Library/../Library', './Scripts', '', core[1], core[1] + ' ']) {
+      invalid([...core, extra]);
+    }
+    for (const name of core) invalid(core.filter(item => item !== name));
+    invalid(core, makeBom([...core, ...sidecars]));
+    invalid(core, makeBom(core).replace('root', 'user'));
+    invalid(core, makeBom(core).replace('-r-xr-xr-x', '-rwxr-xr-x'));
+    invalid(core, makeBom(core), info(core.length + 1));
+    invalid(core, makeBom(core), info(core.length).replace('<relocate/>', '<scripts/>'));
+  });
+
   it('builds an exact root-owned script-free provisioner payload twice', {
     skip: process.platform !== 'darwin', timeout: 30000,
   }, async () => {

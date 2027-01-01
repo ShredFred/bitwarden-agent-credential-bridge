@@ -24,7 +24,7 @@ Each package is expanded and inspected before it can become a branded bootstrap 
 - PackageInfo has one package root, one payload element, the fixed identifier/version/install location, root authorization, an exact payload-file count, and only the six exact empty metadata markers emitted by `pkgbuild` (`bundle-version`, upgrade/update/atomic-update bundle, strict-identifier, and relocate); scripts or any other sibling are forbidden;
 - `pkgutil --payload-files` must match the complete pinned archive manifest with no extras;
 - every BOM entry is pinned, root:wheel, and has the expected directory or `0555` executable mode;
-- AppleDouble entries are accepted only at the three exact tool-generated metadata paths and are included in the manifest/file-count proof;
+- the four effective entries are mandatory. Each of the three exact AppleDouble metadata paths is optional. Every present sidecar must occur once in both manifests and is included in the package file count. Extra, duplicate or unmatched records fail the build;
 - `ditto` extraction must produce only the effective `Library/PrivilegedHelperTools/<provisioner>` tree, with no sidecar files and byte-exact provisioner content;
 - extracted extended attributes may contain only macOS-generated `com.apple.provenance`; every other attribute fails the build;
 - no `Scripts` package member, PackageInfo element, BOM path, or extracted filesystem object is permitted.
