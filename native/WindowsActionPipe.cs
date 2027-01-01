@@ -4,6 +4,7 @@ using System.IO;
 using System.IO.Pipes;
 using System.Diagnostics;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Runtime.InteropServices;
@@ -52,10 +53,10 @@ internal static class WindowsActionPipe {
             var sa = new SecurityAttributes {
                 Length=Marshal.SizeOf(typeof(SecurityAttributes)), Descriptor=bytes.AddrOfPinnedObject()
             };
-            // PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_REJECT_REMOTE_CLIENTS
-            var handle = CreateNamedPipe(@"\\.\pipe\" + Name(Pid), 3 | 0x80000, 8, 1, 8192, 8192, 0, ref sa);
+            // PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED, PIPE_REJECT_REMOTE_CLIENTS
+            var handle = CreateNamedPipe(@"\\.\pipe\" + Name(Pid), 3 | 0x80000 | 0x40000000, 8, 1, 8192, 8192, 0, ref sa);
             if (handle.IsInvalid) throw new IOException();
-            return new NamedPipeServerStream(PipeDirection.InOut, false, false, handle);
+            return new NamedPipeServerStream(PipeDirection.InOut, true, false, handle);
         } finally { bytes.Free(); }
     }
 
@@ -82,7 +83,7 @@ internal static class WindowsActionPipe {
     internal static NamedPipeClientStream Connect(uint server, SecurityIdentifier owner, Action<int> stage) {
         Require(!Self.Equals(owner));
         stage(21);
-        var pipe = new NamedPipeClientStream(".", Name(server), ClientRights, PipeOptions.None,
+        var pipe = new NamedPipeClientStream(".", Name(server), ClientRights, PipeOptions.Asynchronous,
             TokenImpersonationLevel.Identification, HandleInheritability.None);
         try {
             stage(22);
@@ -104,13 +105,12 @@ internal static class WindowsActionPipe {
     static int Relay(Stream pipe) {
         var input = Console.OpenStandardInput();
         var output = Console.OpenStandardOutput();
-        var writer = new Thread(delegate() {
-            try { input.CopyTo(pipe, 8192); Environment.Exit(0); }
-            catch { Environment.Exit(1); }
-        });
-        writer.IsBackground = true;
-        writer.Start();
-        pipe.CopyTo(output, 8192);
+        // A synchronous ReadFile on a duplex pipe can serialize a reply
+        // behind the next request. Keep both directions overlapped.
+        var requests = input.CopyToAsync(pipe, 8192);
+        var replies = pipe.CopyToAsync(output, 8192);
+        var finished = Task.WhenAny(requests, replies).GetAwaiter().GetResult();
+        finished.GetAwaiter().GetResult();
         return 0;
     }
 

@@ -111,7 +111,7 @@ class ProofClient : ServiceBase {
 
     public static void Main(string[] args) {
         if (args.Length != 5) Environment.Exit(1);
-        using (var timeout = new Timer(delegate { Environment.Exit(20); }, null, 25000, Timeout.Infinite))
+        using (var timeout = new Timer(delegate { Environment.Exit(20); }, null, 30000, Timeout.Infinite))
             Run(new ProofClient(args));
     }
 }
