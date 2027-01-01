@@ -1,0 +1,132 @@
+name: Windows installer release
+
+# Prepare a Windows candidate on an annotated main tag. Publishing requires review.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bridge-windows-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Verify the annotated release tag and source commit
+        env:
+          BRIDGE_RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          test "$GITHUB_REF_TYPE" = tag
+          test "$(git cat-file -t "$GITHUB_REF")" = tag
+          git merge-base --is-ancestor HEAD origin/main
+          node scripts/native-package.mjs check
+
+  reviewed-tests:
+    needs: validate
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: reviewed-tests
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: choco install innosetup -y --no-progress
+      - name: Build native artifact and previous-version upgrade fixture
+        env:
+          BRIDGE_RELEASE_TAG: ${{ github.ref_name }}
+        run: node scripts/native-package.mjs build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: build-Windows
+          path: dist/installer/*
+          if-no-files-found: error
+          retention-days: 1
+
+  smoke:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: build-Windows
+          path: dist/installer
+      - name: Test installation, upgrade and removal of the exact candidate
+        env:
+          BRIDGE_RELEASE_TAG: ${{ github.ref_name }}
+        run: node scripts/native-package.mjs smoke
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: tested-Windows
+          path: |
+            dist/installer/*
+            !dist/installer/*-0.0.0.exe
+            !dist/installer/*.before
+          if-no-files-found: error
+
+  candidate:
+    needs: [validate, reviewed-tests, build, smoke]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: tested-Windows
+          path: dist/installer
+      - name: Validate provenance, expected names and post-smoke digests
+        env:
+          BRIDGE_RELEASE_TAG: ${{ github.ref_name }}
+        run: node scripts/native-package.mjs windows-manifest
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          create-storage-record: false
+          subject-checksums: dist/installer/SHA256SUMS
+      - name: Create a reviewed Windows draft with only tested files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: dist/installer
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
+          sha256sum --strict -c SHA256SUMS
+          mapfile -t files < <(cut -c67- SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --prerelease --notes-file ../../docs/experimental-release.md SHA256SUMS provenance.json "${files[@]}"

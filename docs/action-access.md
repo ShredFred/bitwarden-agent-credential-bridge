@@ -164,3 +164,14 @@ The tests cover two real child processes, stream substitution, stale grants,
 cross-project selection, profile immutability, write refusal, approval races,
 timeouts, queue cancellation, post-dispatch ambiguity, log rollover,
 redaction, and operator denial on redirected input.
+
+## Separate client identity check
+
+The hosted Linux and macOS jobs start the fixed test client as the existing
+unprivileged nobody account. The ordinary runner owns a temporary directory
+with two private fixtures. The test requires the kernel to deny reads and
+writes to both, then verifies that private stdio still permits just the
+projected simulation action. The same-UID control must fail. No machine
+token, user creation, persistent service or real policy is involved. No
+client input selects a command. This tests that specific process arrangement
+and never sets production authorization or attributes identity to HTTP.

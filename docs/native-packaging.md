@@ -82,6 +82,19 @@ Ordinary CI does not upload the installers. A Windows-only release uses
 release always uses `manifest`, which also requires Linux and signed macOS
 evidence.
 
+## Windows release
+
+An annotated version tag on reviewed main history starts the
+[Windows workflow](../.github/workflows/windows-installer-release.yml).
+It runs CI, builds the installer, tests the exact bytes on a fresh Windows
+runner, checks its evidence and attaches provenance and checksums to a GitHub
+prerelease draft. Final publication follows the
+[maintainer checklist](public-release-checklist.md), including the rights
+review for the intended distribution. The upstream SDK binary is not bundled.
+Windows publication does not require Apple's signing infrastructure.
+For a planned multi-platform release coordinate the two workflows before
+creating a release with the same tag.
+
 ## Optional reviewed multi-platform release
 
 Local macOS test builds are unsigned. The release builder requires a Developer ID

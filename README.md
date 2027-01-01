@@ -53,6 +53,8 @@
 
 ## Start here
 
+See the [experimental 0.2.0 upgrade notes](docs/experimental-release.md) for changed permissions, setup and support.
+
 - [Machine setup, profiles, diagnostics, transfer and rotation](docs/machine-operations.md)
 - [Implementation and verification of all 50 work items](docs/roadmap-verification.md)
 - [Agent actions, local MCP, PowerShell and the optional HTTPS pilot](docs/actions.md)

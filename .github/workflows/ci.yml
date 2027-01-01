@@ -87,3 +87,22 @@ jobs:
           path: dist/installer/*.tested.json
           if-no-files-found: error
           retention-days: 7
+
+  distinct-user:
+    name: Distinct user MCP / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Require the OS to deny fixture access and allow one scoped call
+        run: node scripts/prove-action-boundary.mjs --hosted
