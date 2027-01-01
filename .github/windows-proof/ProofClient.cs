@@ -2,6 +2,7 @@
 // service account with no vault, environment handoff, or writable payload.
 using System;
 using System.IO;
+using System.Collections;
 using System.Text;
 using System.Threading;
 using System.ServiceProcess;
@@ -45,6 +46,14 @@ class ProofClient : ServiceBase {
         }
     }
 
+    internal static void CheckCatalog(object tools) {
+        // JavaScriptSerializer can materialize object[] or ArrayList.
+        var catalog = tools as IList;
+        Check(catalog != null && catalog.Count == 1);
+        var item = catalog[0] as IDictionary;
+        Check(item != null && (item["name"] as string) == "service_status");
+    }
+
     dynamic Rpc(Stream pipe, int id, string method, object parameters) {
         var request = new { jsonrpc="2.0", id=id, method=method, @params=parameters };
         byte[] bytes = Encoding.UTF8.GetBytes(json.Serialize(request) + "\n");
@@ -86,8 +95,7 @@ class ProofClient : ServiceBase {
             Check(init["result"]["protocolVersion"] == "2025-11-25");
             var done = Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n");
             pipe.Write(done, 0, done.Length);
-            var tools = Rpc(pipe, 2, "tools/list", new {})["result"]["tools"];
-            Check(tools.Count == 1 && tools[0]["name"] == "service_status");
+            CheckCatalog((object)Rpc(pipe, 2, "tools/list", new {})["result"]["tools"]);
             ExitCode = 16;
             int id = 3;
             foreach (string name in new [] { "resolve_secret", "edit_policy" }) {
