@@ -90,7 +90,10 @@ test('SDK worker keeps generated credentials out of argv, env, stdout/stderr and
       pins.push([file, createHash('sha256').update(await readFile(file)).digest('hex')]);
     }
     const policy = release.replace(/const files = \[[\s\S]*?\n\];/, 'const files = ' + JSON.stringify(pins) + ';');
-    await writeFile(path.join(src, 'sm-sdk-policy.mjs'), policy);
+    // Exercise the optional Darwin package probe on every CI platform without
+    // changing the current native target or extending its read permissions.
+    const fixture = policy.replaceAll("process.platform === 'darwin'", "true");
+    await writeFile(path.join(src, 'sm-sdk-policy.mjs'), fixture);
     const api = await import(pathToFileURL(path.join(src, 'secrets-manager-bws-adapter.mjs')).href);
     const projectId = randomUUID(), accessToken = randomUUID(), secretValue = '--' + randomUUID();
     const opts = {
@@ -123,7 +126,14 @@ test('SDK worker keeps generated credentials out of argv, env, stdout/stderr and
       { code: 'sdk_unavailable', outcome: 'not_written' });
     await writeFile(addon, '');
     assert.equal(api.hasSecretsManagerSdk(), true);
+    const original = await readFile(entry);
     await writeFile(entry, '// changed');
+    assert.equal(api.hasSecretsManagerSdk(), false);
+    await writeFile(entry, original);
+    assert.equal(api.hasSecretsManagerSdk(), true);
+    const universal = sdk + '-darwin-universal';
+    await mkdir(universal);
+    await writeFile(path.join(universal, 'index.js'), '');
     assert.equal(api.hasSecretsManagerSdk(), false);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
