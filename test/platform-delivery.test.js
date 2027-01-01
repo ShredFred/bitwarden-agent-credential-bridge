@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { discoverTests } from '../scripts/test-inventory.mjs';
-import { checkVersion, distribution, releaseEvidence, stage } from '../scripts/native-package.mjs';
+import { checkVersion, checkedPackage, distribution, releaseEvidence, stage, verifyNativeSmoke, writeManifest } from '../scripts/native-package.mjs';
 
 const read = file => fs.readFileSync(file, 'utf8');
 const parse = file => JSON.parse(read(file));
@@ -52,8 +52,14 @@ describe('portable test selection', () => {
       'npm run test:ci', 'native-package.mjs smoke', 'BRIDGE_REQUIRED_BROWSER']) {
       assert.ok(ci.includes(token), token);
     }
+    assert.match(ci, /path: dist\/installer\/\*\.tested\.json/);
+    for (const driver of ['installer/windows/smoke.ps1', 'installer/unix-smoke.sh']) {
+      const script = read(driver);
+      for (const marker of ['bw-sm call service_status', 'token_store_absent', 'authorization_ready',
+        'bridge-native:checked:', 'bridge-native:removed']) assert.ok(script.includes(marker), marker);
+    }
     assert.match(ci, /playwright@\d+\.\d+\.\d+/);
-    const release = read('.github/workflows/windows-installer-release.yml');
+    const release = read('.github/workflows/reviewed-native-release.yml');
     assert.match(release, /needs: \[validate, reviewed-tests, build, smoke\]/);
     assert.match(release, /BRIDGE_SDK_RELEASE_APPROVED_COMMIT/);
     assert.match(release, /subject-checksums: dist\/installer\/SHA256SUMS/);
@@ -87,6 +93,9 @@ describe('native packaging and release verification', () => {
         { cwd: dir, windowsHide: true, encoding: 'utf8' }));
       assert.equal(result.ok, true);
       assert.equal(result.agent_secret_visible, false);
+      const call = JSON.parse(execFileSync(process.execPath, [path.join(app, 'bin/bw-sm.mjs'), 'call', 'service_status'],
+        { cwd: dir, windowsHide: true, encoding: 'utf8', timeout: 15000 }));
+      assert.deepEqual(call, { ok: true, value: { ok: true, service: 'fake-sample-api', target_mode: 'simulation' } });
       if (platform === 'win32') {
         assert.match(read(path.join(app, 'bw-sm.cmd')), /bin\\bw-sm.mjs/);
         assert.doesNotMatch(read(path.join(app, 'installer/windows/launchers/Start Bridge.cmd')), /--i-approve/);
@@ -113,6 +122,31 @@ describe('native packaging and release verification', () => {
     assert.equal(read(foreign), 'keep');
   });
 
+  it('requires ordered native evidence for both installs and teardown', () => {
+    const { version } = manifest;
+    const steps = ['checked:0.0.0', 'checked:' + version, 'removed'];
+    const output = events => 'installer progress\r\n' + events.map(step => 'bridge-native:' + step).join('\r\n');
+    assert.deepEqual(verifyNativeSmoke(output(steps), version), steps);
+    for (const bad of [[], steps.slice(1), steps.slice(0, 2), [...steps].reverse(), [...steps, 'removed']]) {
+      assert.throws(() => verifyNativeSmoke(output(bad), version), /incomplete_native_smoke/);
+    }
+    assert.throws(() => verifyNativeSmoke(output(steps), '0.0.0'), /incomplete_native_smoke/);
+  });
+
+  it('verifies the upgrade fixture and candidate independently before installation', t => {
+    const dir = temporary(t);
+    const digest = data => createHash('sha256').update(data).digest('hex');
+    for (const version of ['0.0.0', manifest.version]) {
+      const file = path.join(dir, distribution('linux', 'x64', version).file);
+      fs.writeFileSync(file, version);
+      assert.throws(() => checkedPackage(file));
+      fs.writeFileSync(file + '.before', digest(version));
+      assert.equal(checkedPackage(file), digest(version));
+      fs.appendFileSync(file, 'changed');
+      assert.throws(() => checkedPackage(file), /package_changed/);
+    }
+  });
+
   it('rejects missing evidence, unsigned macOS, commit mismatch and changes after smoke', (t) => {
     const dir = temporary(t);
     const matrix = [['darwin', 'arm64']];
@@ -124,8 +158,12 @@ describe('native packaging and release verification', () => {
     fs.writeFileSync(artifact, 'package');
     const sha256 = createHash('sha256').update('package').digest('hex');
     const save = patch => fs.writeFileSync(artifact + '.tested.json',
-      JSON.stringify({ file, sha256, version, commit, smoke: 'passed', signed: true, ...patch }));
-    for (const invalid of [{ signed: false }, { commit: 'b'.repeat(40) }, { smoke: 'failed' }, { version: '0.0.0' }]) {
+      JSON.stringify({ file, sha256, version, commit, smoke: 'passed', signed: true,
+        platform: 'darwin', arch: 'arm64', fixture_sha256: 'c'.repeat(64),
+        lifecycle: ['checked:0.0.0', 'checked:' + version, 'removed'], ...patch }));
+    for (const invalid of [{ signed: false }, { commit: 'b'.repeat(40) }, { smoke: 'failed' },
+      { platform: 'linux' }, { arch: 'x64' }, { lifecycle: [] }, { fixture_sha256: sha256 }, { fixture_sha256: ['a'.repeat(64)] },
+      { version: '0.0.0' }]) {
       save(invalid);
       assert.throws(check, /release_evidence_mismatch/);
     }
@@ -133,6 +171,33 @@ describe('native packaging and release verification', () => {
     assert.equal(check()[0].sha256, sha256);
     fs.appendFileSync(artifact, 'changed');
     assert.throws(check, /release_evidence_mismatch/);
+  });
+
+  it('publishes only the tested Windows file through its dedicated manifest, with no cross-platform fallback', t => {
+    const dir = temporary(t);
+    const { version } = manifest;
+    const { file } = distribution('win32', 'x64', version);
+    const artifact = path.join(dir, file);
+    const sha256 = createHash('sha256').update('executable').digest('hex');
+    const write = command => writeManifest(dir, version, commit, command);
+    assert.throws(() => write('windows-manifest'));
+    fs.writeFileSync(artifact, 'executable');
+    fs.writeFileSync(artifact + '.tested.json', JSON.stringify({
+      version, commit, file, sha256, signed: false, platform: 'win32', arch: 'x64', smoke: 'passed',
+      fixture_sha256: 'c'.repeat(64), lifecycle: ['checked:0.0.0', 'checked:' + version, 'removed'],
+    }));
+    assert.throws(() => write('manifest'));
+    assert.throws(() => write('invalid'), /invalid_package_command/);
+    assert.ok(!fs.existsSync(path.join(dir, 'SHA256SUMS')));
+    write('windows-manifest');
+    assert.equal(read(path.join(dir, 'SHA256SUMS')), sha256 + '  ' + file + '\n');
+    const records = parse(path.join(dir, 'provenance.json')).packages;
+    assert.equal(records.length, 1);
+    assert.equal(records[0].file, file);
+    assert.equal(records[0].signed, false);
+    assert.throws(() => write('windows-manifest'), /EEXIST/);
+    fs.appendFileSync(artifact, 'changed');
+    assert.throws(() => write('windows-manifest'), /release_evidence_mismatch/);
   });
 
   it('uses a synthetic wizard without returning any token or real authorization', () => {
