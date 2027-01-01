@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { randomUUID } from 'node:crypto';
-import { copyFile, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { fork } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync } from 'node:fs';
+import { worker, sdkWorkerArgs, workerEnvironment, hasSecretsManagerSdk } from '../src/sm-sdk-policy.mjs';
+import { copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,18 +20,30 @@ const target = {
 test('SDK worker keeps generated credentials out of argv, env, stdout/stderr and failures', {
   skip: !target && 'Unsupported SDK platform',
 }, async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'bridge-sdk-'));
+  const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'bridge-sdk-')));
   try {
+    const src = path.join(dir,'src');
+    await mkdir(src);
     for (const name of ['sm-operation', 'sm-sdk', 'sm-sdk-worker', 'secrets-manager-bws-adapter']) {
-      await copyFile(new URL('../src/' + name + '.mjs', import.meta.url), path.join(dir, name + '.mjs'));
+      await copyFile(new URL('../src/' + name + '.mjs', import.meta.url), path.join(src, name + '.mjs'));
     }
     const sdk = path.join(dir, 'node_modules', '@bitwarden', 'sdk-napi');
-    for (const pkg of [sdk, sdk + '-' + target]) {
-      await mkdir(pkg, { recursive: true });
-      await writeFile(path.join(pkg, 'package.json'), JSON.stringify({ version: '1.0.0' }));
-      await writeFile(path.join(pkg, 'index.js'), '');
+    const native = sdk + '-' + target;
+    const addon = path.join(native,'sdk-napi.' + target + '.node');
+    await mkdir(path.join(sdk, 'dist/bitwarden_client'), { recursive: true });
+    await mkdir(native, { recursive: true });
+    await writeFile(path.join(sdk,'package.json'), JSON.stringify({ version: '1.0.0', main: './dist/index.js' }));
+    await writeFile(path.join(native,'package.json'), JSON.stringify({ version: '1.0.0', main: path.basename(addon) }));
+    const entry = path.join(sdk, 'dist/index.js');
+    for (const rel of ['binding.js', 'dist/bitwarden_client/index.js', 'dist/bitwarden_client/schemas.js']) {
+      await writeFile(path.join(sdk, rel), '');
     }
-    await writeFile(path.join(sdk, 'index.js'), `
+    await writeFile(addon, '');
+    await writeFile(entry, `
+      const p = process.permission;
+      if (!p || p.has('child') || p.has('worker') || p.has('fs.write') ||
+          p.has('fs.read', __dirname + '/unrelated-file') ||
+          Object.keys(process.env).some(k => !/^(?:SystemRoot|windir)$/i.test(k))) throw Error('profile');
       const org = '00000000-0000-4000-8000-000000000001';
       const id = '00000000-0000-4000-8000-000000000002';
       const row = { organizationId: org, id, key: 'demo', note: '', revisionDate: new Date(0) };
@@ -64,7 +80,18 @@ test('SDK worker keeps generated credentials out of argv, env, stdout/stderr and
         }
       };
     `);
-    const api = await import(pathToFileURL(path.join(dir, 'secrets-manager-bws-adapter.mjs')).href);
+    // Replace static release digests only in this isolated mock application.
+    // The production SDK policy has no injectable digest or executable path.
+    const release = await readFile(new URL('../src/sm-sdk-policy.mjs', import.meta.url), 'utf8');
+    const pins = [];
+    for (const file of [path.join(sdk, 'package.json'), entry, path.join(sdk,'binding.js'),
+      path.join(sdk, 'dist/bitwarden_client/index.js'), path.join(sdk, 'dist/bitwarden_client/schemas.js'),
+      path.join(native,'package.json'), addon]) {
+      pins.push([file, createHash('sha256').update(await readFile(file)).digest('hex')]);
+    }
+    const policy = release.replace(/const files = \[[\s\S]*?\n\];/, 'const files = ' + JSON.stringify(pins) + ';');
+    await writeFile(path.join(src, 'sm-sdk-policy.mjs'), policy);
+    const api = await import(pathToFileURL(path.join(src, 'secrets-manager-bws-adapter.mjs')).href);
     const projectId = randomUUID(), accessToken = randomUUID(), secretValue = '--' + randomUUID();
     const opts = {
       accessToken, projectId, secretKey: 'demo', secretValue,
@@ -82,6 +109,64 @@ test('SDK worker keeps generated credentials out of argv, env, stdout/stderr and
     await assert.rejects(api.fetchSecretsManagerSecretValue({
       ...opts, accessToken: 'wait' + accessToken, deadlineMs: Date.now() + 350,
     }), { code: 'operation_timeout' });
+    const abort = new AbortController();
+    const pending = api.fetchSecretsManagerSecretValue({ ...opts, accessToken: 'wait' + accessToken, signal: abort.signal });
+    setTimeout(() => abort.abort(), 20);
+    await assert.rejects(pending, { code: 'operation_aborted' });
     assert.equal((await readdir(dir)).some(s => s.endsWith('.lock')), false);
+    await writeFile(path.join(sdk, path.basename(addon)), '');
+    assert.equal(api.hasSecretsManagerSdk(), false);
+    await rm(path.join(sdk, path.basename(addon)));
+    await writeFile(addon, randomUUID());
+    assert.equal(api.hasSecretsManagerSdk(), false);
+    await assert.rejects(api.upsertSecretsManagerSecret({ ...opts, expectedRevision: revision }),
+      { code: 'sdk_unavailable', outcome: 'not_written' });
+    await writeFile(addon, '');
+    assert.equal(api.hasSecretsManagerSdk(), true);
+    await writeFile(entry, '// changed');
+    assert.equal(api.hasSecretsManagerSdk(), false);
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('SDK worker refuses unrestricted execution before accepting an operation', { timeout: 10000 }, async t => {
+  const child = fork(worker, [], {
+    execArgv: [], env: workerEnvironment(), stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+  });
+  t.after(() => { if (child.exitCode === null) child.kill(); });
+  let ready = false;
+  child.on('message', () => { ready = true; });
+  const [code] = await once(child, 'close');
+  assert.notEqual(code, 0);
+  assert.equal(ready, false);
+});
+
+test('worker rejects expanded child permissions before sending readiness', {
+  timeout: 10000, skip: !target && 'Unsupported SDK platform',
+}, async t => {
+  const child = fork(worker, [], {
+    execArgv: [...sdkWorkerArgs(), '--allow-child-process'],
+    env: workerEnvironment(), stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+  });
+  t.after(() => { if (child.exitCode === null) child.kill(); });
+  let ready = false;
+  child.on('message', () => { ready = true; });
+  const [code] = await once(child, 'close');
+  assert.notEqual(code, 0);
+  assert.equal(ready, false);
+});
+
+test('pinned real SDK loads under exact grants, then exits on disconnect without logging in', {
+  timeout: 10000,
+  skip: !target || !existsSync(new URL('../node_modules/@bitwarden/sdk-napi/package.json', import.meta.url))
+    ? 'No installed native SDK for this target' : false,
+}, async t => {
+  assert.equal(hasSecretsManagerSdk(), true);
+  const child = fork(worker, [], {
+    execArgv: sdkWorkerArgs(), env: workerEnvironment(), stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+  });
+  t.after(() => { if (child.exitCode === null) child.kill(); });
+  const messages = [];
+  child.on('message', data => { messages.push(data); child.disconnect(); });
+  await once(child, 'exit');
+  assert.deepEqual(messages, ['bridge-sdk-ready-v1']);
 });

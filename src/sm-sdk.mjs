@@ -1,34 +1,7 @@
 import { createHash } from 'node:crypto';
-import { createRequire } from 'node:module';
+export { hasSecretsManagerSdk } from './sm-sdk-policy.mjs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { remainingMs, smPhase, SecretsManagerBwsAdapterError as Failure } from './sm-operation.mjs';
-
-const require = createRequire(import.meta.url);
-const SDK_VERSION = '1.0.0';
-const targets = {
-  'win32-x64': 'win32-x64-msvc', 'linux-x64': 'linux-x64-gnu',
-  'darwin-arm64': 'darwin-arm64', 'darwin-x64': 'darwin-x64',
-};
-export function hasSecretsManagerSdk() {
-  const target = targets[process.platform + '-' + process.arch];
-  if (!target) return false;
-  try {
-    const pkg = '@bitwarden/sdk-napi';
-    const native = pkg + '-' + target;
-    const sdkRequire = createRequire(require.resolve(pkg));
-    sdkRequire.resolve(native);
-    return require(pkg + '/package.json').version === SDK_VERSION &&
-      sdkRequire(native + '/package.json').version === SDK_VERSION;
-  } catch { return false; }
-}
-
-export function sdkClient(settings) {
-  if (!hasSecretsManagerSdk()) throw new Failure('sdk_unavailable');
-  try {
-    const { BitwardenClient } = require('@bitwarden/sdk-napi');
-    return new BitwardenClient(settings, 4 /* LogLevel.Error is a TypeScript const enum */);
-  } catch { throw new Failure('sdk_unavailable'); }
-}
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const KEY = /^[a-zA-Z][a-zA-Z0-9_.-]{0,127}$/;
@@ -140,7 +113,7 @@ function collection(response) {
   return response.data;
 }
 
-export async function executeSmRequest(req, ctx, clientFactory = sdkClient) {
+export async function executeSmRequest(req, ctx, clientFactory) {
   const { settings, op, accessToken, projectIds, keys } = req;
   const projectId = projectIds[0];
   const client = clientFactory(settings);
