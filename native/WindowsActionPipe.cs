@@ -78,16 +78,22 @@ internal static class WindowsActionPipe {
         pipe.WriteByte(1);
     }
 
-    internal static NamedPipeClientStream Connect(uint server, SecurityIdentifier owner) {
+    internal static NamedPipeClientStream Connect(uint server, SecurityIdentifier owner, Action<int> stage) {
         Require(!Self.Equals(owner));
+        stage(21);
         var pipe = new NamedPipeClientStream(".", Name(server), ClientRights, PipeOptions.None,
             TokenImpersonationLevel.Identification, HandleInheritability.None);
         try {
+            stage(22);
             pipe.Connect(10000);
+            stage(23);
             uint actual;
             Require(GetNamedPipeServerProcessId(pipe.SafePipeHandle, out actual) && actual == server);
+            stage(24);
             Require(owner.Equals(pipe.GetAccessControl().GetOwner(typeof(SecurityIdentifier))));
+            stage(25);
             pipe.WriteByte(1);
+            stage(26);
             Require(pipe.ReadByte() == 1);
             return pipe;
         } catch { pipe.Dispose(); throw; }
@@ -112,7 +118,7 @@ internal static class WindowsActionPipe {
             Require(args.Length >= 2 && Environment.Is64BitProcess);
             var sid = new SecurityIdentifier(args[1]);
             Require(sid.Value == args[1]);
-            using (var limit = new Timer(delegate { Environment.Exit(2); }, null, 30000, Timeout.Infinite)) {
+            using (var limit = new Timer(delegate { Environment.Exit(2); }, null, 90000, Timeout.Infinite)) {
                 if (args.Length == 2 && args[0] == "serve") {
                     Require(sid.IsAccountSid() || sid.Value.StartsWith("S-1-5-80-", StringComparison.Ordinal));
                     using (var pipe = Listen(sid)) {
@@ -123,7 +129,7 @@ internal static class WindowsActionPipe {
                     }
                 }
                 Require(args.Length == 3 && args[0] == "connect" && sid.IsAccountSid());
-                using (var pipe = Connect(UInt32.Parse(args[2]), sid)) {
+                using (var pipe = Connect(UInt32.Parse(args[2]), sid, delegate {})) {
                     limit.Change(600000, Timeout.Infinite);
                     return Relay(pipe);
                 }

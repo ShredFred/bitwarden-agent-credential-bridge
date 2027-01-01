@@ -79,7 +79,7 @@ class ProofClient : ServiceBase {
         CheckProcessAcl(server);
         CheckProcessAcl(UInt32.Parse(options[4]));
         ExitCode = 14;
-        using (var pipe = WindowsActionPipe.Connect(server, owner)) {
+        using (var pipe = WindowsActionPipe.Connect(server, owner, code => ExitCode = code)) {
             ExitCode = 15;
             var init = Rpc(pipe, 1, "initialize", new { protocolVersion="2025-11-25",
                 capabilities=new {}, clientInfo=new { name="fixture", version="1" } });

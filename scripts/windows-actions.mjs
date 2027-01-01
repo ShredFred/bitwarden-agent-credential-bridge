@@ -11,7 +11,7 @@ export async function serveWindowsActions(sid) {
   const exe = fileURLToPath(new URL('../dist/windows-actions/WindowsActionPipe.exe', import.meta.url));
   const child = spawn(exe, ['serve', sid], {
     windowsHide: true, env: { SystemRoot: process.env.SystemRoot },
-    stdio: ['pipe', 'pipe', 'pipe'], timeout: 635000,
+    stdio: ['pipe', 'pipe', 'pipe'], timeout: 695000,
   });
   const closed = once(child, 'close');
   child.stdin.on('error', () => child.stdout.destroy());

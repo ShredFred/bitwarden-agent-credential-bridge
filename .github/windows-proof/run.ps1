@@ -53,11 +53,13 @@ try {
     if (-not $server) { throw 'owner_unavailable' }
 
     $binary = "$exe $name $peer $owner $server $($process.Id)"
+    Write-Output "owner_ready"
     & $sc create $name binPath= $binary start= demand obj= "NT SERVICE\$name" | Out-Null
     if ($LASTEXITCODE) { throw 'fixture_create_failed' }
     $created = $true
     & $sc sidtype $name unrestricted | Out-Null
     if ($LASTEXITCODE) { throw 'service_sid_failed' }
+    Write-Output "starting_client"
     & $sc start $name | Out-Null
     if ($LASTEXITCODE) { throw "fixture_start_failed_$LASTEXITCODE" }
     $service = Get-Service -Name $name

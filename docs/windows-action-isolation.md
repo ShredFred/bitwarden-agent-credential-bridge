@@ -40,7 +40,7 @@ WindowsActionPipe.exe connect <owner-SID> <pipe_pid>
 
 Keep stdin open while awaiting replies. The client and owner must be on the
 same machine. Connections time out after 10 seconds on the client and startup
-after 30 seconds on the server. An admitted session lasts at most ten minutes.
+after 90 seconds on the server. An admitted session lasts at most ten minutes.
 EOF closes the session. A refused handshake consumes that listener. Restart the
 owner for another session. No fallback to a same-account transport occurs.
 
