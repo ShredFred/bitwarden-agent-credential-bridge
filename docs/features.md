@@ -10,6 +10,8 @@ is still research. Agent runbooks live separately:
 
 ### Operator experience
 
+- [Separate Windows accounts for MCP](windows-action-isolation.md) with a local named pipe and a synthetic status action.
+
 - [Native packaging](native-packaging.md) for Windows, macOS and Ubuntu.
   Package availability depends on release review, build and signing.
 - [Machine operations](machine-operations.md) for local diagnostics,

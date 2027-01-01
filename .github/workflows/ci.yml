@@ -34,6 +34,10 @@ jobs:
       - run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
       - name: Load the pinned native SDK without authenticating
         run: node -e "if (typeof require('@bitwarden/sdk-napi').BitwardenClient !== 'function') process.exit(1)"
+      - name: Verify Windows MCP across separate accounts and deny private access
+        if: runner.os == 'Windows' && matrix.node == 24
+        shell: powershell
+        run: .\.github\windows-proof\run.ps1
       - run: npm run test:ci
       - name: Check synthetic loopback memory and teardown
         if: matrix.node == 24

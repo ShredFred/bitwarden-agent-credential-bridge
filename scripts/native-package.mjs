@@ -52,7 +52,7 @@ export function stage(target, platform, arch, version) {
   // Only committed paths. Release CI verifies a clean tree and exact tag first.
   const paths = run('git', ['ls-files', '-z', '--', 'bin', 'src', 'scripts', 'policies',
     'samples', 'docs', 'README.md', 'LICENSE', 'AGENTS.md', 'package.json', 'package-lock.json',
-    ...(platform === 'win32' ? ['installer/windows/launchers'] : [])]).split('\0').filter(Boolean);
+    ...(platform === 'win32' ? ['installer/windows/launchers', 'native/WindowsActionPipe.cs'] : [])]).split('\0').filter(Boolean);
   for (const file of paths) {
     if (!fs.lstatSync(path.join(root, file)).isFile() ||
         /(?:^|\/)(?:\.env(?:\.|$)|node_modules\/|\.agent-broker\/|sm-machine\.allow\.json$|.*\.token$)/i.test(file)) {
