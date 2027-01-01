@@ -64,16 +64,31 @@ the SDK after updating. To uninstall on Ubuntu run
 state alone. Explicit local state cleanup and remote revocation are separate
 operator operations.
 
-## Protected release path
+## Package evidence
 
 CI tests native packages on disposable hosted runners only. It installs
-the version fixture, loads the SDK from cache, checks the CLI and synthetic
-wizard, upgrades, repeats the checks and removes the package. Local macOS
-test builds are unsigned. The release builder requires a Developer ID
+the version fixture, confirms the exact launcher and generated loopback
+action before installing the SDK, then checks the cached SDK, presets and
+synthetic wizard. It repeats these checks after the upgrade, then removes
+the application. Both installer digests must match before and after the
+run. The signed status in the evidence identifies macOS package signing
+only. Passing a smoke test does not grant production authorization.
+
+CI retains the per-platform `*.tested.json` receipts for seven days.
+Each receipt binds the tested package and fixture digests, commit, version,
+platform, architecture and ordered installation, upgrade and removal evidence.
+Ordinary CI does not upload the installers. A Windows-only release uses
+`windows-manifest` to validate Windows evidence. The separate multi-platform
+release always uses `manifest`, which also requires Linux and signed macOS
+evidence.
+
+## Optional reviewed multi-platform release
+
+Local macOS test builds are unsigned. The release builder requires a Developer ID
 Installer identity and checks the signed package again on a fresh runner.
 Signing and Apple notarization are separate. No notarization is asserted.
 
-After publication review, run **Reviewed native release** against an existing
+After publication review, run [Reviewed native release](../.github/workflows/reviewed-native-release.yml) against an existing
 `vMAJOR.MINOR.PATCH` tag on reviewed main history. This workflow requires:
 
 - A matching package and lock version, and an exact reviewed commit in the

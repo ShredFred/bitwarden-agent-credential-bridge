@@ -94,6 +94,29 @@ export function stage(target, platform, arch, version) {
   return app;
 }
 
+// The shell driver emits these markers only after it has verified each
+// installed application from a fresh directory, and after complete removal.
+const smokeSteps = version => ['checked:0.0.0', 'checked:' + version, 'removed'];
+export function verifyNativeSmoke(output, version) {
+  const events = output.split(/\r?\n/).filter(line => line.startsWith('bridge-native:'))
+    .map(line => line.slice('bridge-native:'.length));
+  if (version === '0.0.0' || !stableVersion.test(version) ||
+      JSON.stringify(events) !== JSON.stringify(smokeSteps(version))) {
+    throw new Error('incomplete_native_smoke');
+  }
+  return events;
+}
+
+export function checkedPackage(file) {
+  const sidecar = file + '.before';
+  if (!fs.lstatSync(file).isFile() || !fs.statSync(file).size || !fs.lstatSync(sidecar).isFile()) {
+    throw new Error('package_changed');
+  }
+  const digest = sha256(file);
+  if (fs.readFileSync(sidecar, 'utf8') !== digest) throw new Error('package_changed');
+  return digest;
+}
+
 function build(version, signed) {
   const { platform, arch } = process;
   const { file } = distribution(platform, arch, version);
@@ -131,14 +154,32 @@ export function releaseEvidence(directory, version, commit, matrix) {
   for (const [platform, arch] of matrix) {
     const { file } = distribution(platform, arch, version);
     const artifact = path.join(directory, file);
-    const report = read(artifact + '.tested.json');
+    const receipt = artifact + '.tested.json';
+    if (!fs.lstatSync(receipt).isFile()) throw new Error('release_evidence_mismatch');
+    const report = read(receipt);
     if (!fs.lstatSync(artifact).isFile() || !fs.statSync(artifact).size ||
+        report.platform !== platform || report.arch !== arch ||
+        typeof report.fixture_sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(report.fixture_sha256) ||
+        report.fixture_sha256 === report.sha256 ||
+        JSON.stringify(report.lifecycle) !== JSON.stringify(smokeSteps(version)) ||
         report.version !== version || report.file !== file || report.commit !== commit ||
         report.sha256 !== sha256(artifact) || report.smoke !== 'passed' ||
-        (platform === 'darwin' && report.signed !== true)) throw new Error('release_evidence_mismatch');
-    packages.push({ file, sha256: report.sha256, version, commit, smoke: 'passed', signed: report.signed === true });
+        report.signed !== (platform === 'darwin')) throw new Error('release_evidence_mismatch');
+    packages.push({ file, sha256: report.sha256, version, commit, platform, arch,
+      fixture_sha256: report.fixture_sha256, lifecycle: smokeSteps(version), smoke: 'passed', signed: report.signed });
   }
   return packages;
+}
+
+export function writeManifest(directory, version, commit, command) {
+  // Both publication channels verify exact evidence. The separately
+  // dispatched multi-platform job cannot fall back to a partial manifest.
+  if (!['windows-manifest', 'manifest'].includes(command)) throw new Error('invalid_package_command');
+  const matrix = [['win32', 'x64']];
+  if (command === 'manifest') matrix.push(['linux', 'x64'], ['darwin', 'arm64']);
+  const records = releaseEvidence(directory, version, commit, matrix);
+  put(path.join(directory, 'SHA256SUMS'), records.map(r => r.sha256 + '  ' + r.file + '\n').join(''));
+  put(path.join(directory, 'provenance.json'), JSON.stringify({ version, commit, packages: records }, null, 2) + '\n');
 }
 
 function main() {
@@ -153,7 +194,8 @@ function main() {
   if (command === 'check') return;
   if (command === 'build') {
     if (version === '0.0.0') throw new Error('reserved_test_version');
-    build('0.0.0', false);
+    const fixture = build('0.0.0', false);
+    put(fixture + '.before', sha256(fixture));
     const file = build(version, release);
     put(file + '.before', sha256(file));
     console.log(path.basename(file));
@@ -165,28 +207,26 @@ function main() {
     const platform = process.platform;
     const { file } = distribution(platform, process.arch, version);
     const artifact = path.join(dist, file);
-    const digest = fs.readFileSync(artifact + '.before', 'utf8');
-    if (sha256(artifact) !== digest) throw new Error('package_changed');
+    const digest = checkedPackage(artifact);
     if (platform === 'darwin' && release) {
       const signature = run('/usr/sbin/pkgutil', ['--check-signature', artifact]);
       const identity = process.env.BRIDGE_INSTALLER_IDENTITY;
       if (!identity || !signature.includes(identity)) throw new Error('mac_installer_identity_mismatch');
     }
     const previous = path.join(dist, distribution(platform, process.arch, '0.0.0').file);
-    if (platform === 'win32') {
-      run('pwsh', ['-NoProfile', '-NonInteractive', '-File', 'installer/windows/smoke.ps1', previous, artifact, version]);
-    } else {
-      run('/bin/bash', ['installer/unix-smoke.sh', previous, artifact, version]);
-    }
-    if (sha256(artifact) !== digest) throw new Error('package_changed');
+    const fixtureDigest = checkedPackage(previous);
+    if (fixtureDigest === digest) throw new Error('identical_upgrade_fixture');
+    const output = platform === 'win32'
+      ? run('pwsh', ['-NoProfile', '-NonInteractive', '-File', 'installer/windows/smoke.ps1', previous, artifact, version])
+      : run('/bin/bash', ['installer/unix-smoke.sh', previous, artifact, version]);
+    const lifecycle = verifyNativeSmoke(output, version);
+    if (checkedPackage(artifact) !== digest || checkedPackage(previous) !== fixtureDigest) throw new Error('package_changed');
     put(artifact + '.tested.json', JSON.stringify({
-      version, commit, file, sha256: digest, smoke: 'passed', signed: platform === 'darwin' && release,
+      version, commit, file, platform, arch: process.arch, lifecycle, fixture_sha256: fixtureDigest,
+      sha256: digest, smoke: 'passed', signed: platform === 'darwin' && release,
     }) + '\n');
-  } else if (command === 'manifest' && release) {
-    const matrix = [['win32', 'x64'], ['linux', 'x64'], ['darwin', 'arm64']];
-    const records = releaseEvidence(dist, version, commit, matrix);
-    put(path.join(dist, 'SHA256SUMS'), records.map(r => r.sha256 + '  ' + r.file + '\n').join(''));
-    put(path.join(dist, 'provenance.json'), JSON.stringify({ version, commit, packages: records }, null, 2) + '\n');
+  } else if (release && ['manifest', 'windows-manifest'].includes(command)) {
+    writeManifest(dist, version, commit, command);
   } else {
     throw new Error('invalid_package_command');
   }
