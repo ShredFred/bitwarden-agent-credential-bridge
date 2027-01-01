@@ -1,3 +1,4 @@
+import { createLoopbackFetch } from './loopback-http.mjs';
 import { readFileSync } from 'node:fs';
 import { createActionAccess } from './action-access.mjs';
 import { SERVICE_STATUS, checkAction, explainAction, projectActionResult, requireReviewedPolicy } from './action-catalog.mjs';
@@ -25,11 +26,11 @@ async function simulateStatus({ signal, markDispatched, input }, policy) {
     bounded.throwIfAborted();
     broker = await startBroker({
       sentinel, policy: withUpstream(policy, api.baseUrl),
-      fetchImpl: (url, opts) => fetch(url, { ...opts, signal: bounded }),
+      fetchImpl: createLoopbackFetch(api.baseUrl, { signal: bounded }),
     });
     bounded.throwIfAborted();
     markDispatched();
-    const response = await fetch(broker.url, { redirect: 'error', signal: bounded });
+    const response = await createLoopbackFetch(broker.baseUrl, { signal: bounded })(broker.url);
     if (response.status !== 200) throw new Error('action_failed');
     const body = await response.json();
     return { ok: body?.ok, service: body?.service, target_mode: 'simulation' };

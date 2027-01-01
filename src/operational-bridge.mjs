@@ -1,3 +1,4 @@
+import { createLoopbackFetch } from './loopback-http.mjs';
 import { serviceContracts } from './action-catalog.mjs';
 import { readFile } from 'node:fs/promises';
 import http from 'node:http';
@@ -289,7 +290,9 @@ export async function startOperationalBridge(options) {
     ? validateOperationalBindings(options.bindings)
     : selectOperationalBindings(options.bindings, options.aliases);
   if (options.isolated) throw new OperationalBridgeError('isolation_unavailable');
-  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  const lifecycle = new AbortController();
+  const { fetchImpl } = options;
+  const fetchFor = origin => fetchImpl ?? createLoopbackFetch(origin, { signal: lifecycle.signal });
   const platform = options.platform ?? process.platform;
   const smMode = table.profile === 'operational_sm_same_user';
   if (smMode && typeof options.resolveSecret !== 'function') {
@@ -334,14 +337,17 @@ export async function startOperationalBridge(options) {
   const secrets = smMode ? null : resolveFakeVaultSecrets(aliasMap);
 
   const status = simulationStatus(smMode);
+  const smokeUrls = new Map();
   const register = (policy, service) => {
+    // Stay bound to the policy validated at startup, even across a file edit.
+    smokeUrls.set(service.alias, service.replayUrl ?? service.baseUrl + policy.path);
     services.push({ ...service, ...status, contracts: serviceContracts(service, policy) });
   };
 
-  let cleaning = false;
-  const cleanup = async () => {
-    if (cleaning) return;
-    cleaning = true;
+  let closing;
+  const cleanup = () => closing ??= stop();
+  async function stop() {
+    lifecycle.abort();
     for (const resource of [...resources].reverse()) {
       try {
         await resource.close();
@@ -350,7 +356,8 @@ export async function startOperationalBridge(options) {
       }
     }
     resources.length = 0;
-  };
+    smokeUrls.clear();
+  }
 
   try {
     const policies = new Map();
@@ -392,7 +399,7 @@ export async function startOperationalBridge(options) {
             username: selected.username,
             password: selected.password,
           },
-          fetchImpl,
+          fetchImpl: fetchFor(site.baseUrl),
         });
         resources.push({ kind: 'browser_broker', close: () => broker.close() });
         register(policy, {
@@ -513,12 +520,12 @@ export async function startOperationalBridge(options) {
             username: selected.username,
             password: selected.password,
           },
-          fetchImpl,
+          fetchImpl: fetchFor(api.baseUrl),
         })
         : await startBroker({
           policy: brokerPolicy,
           sentinel: selected.credential,
-          fetchImpl,
+          fetchImpl: fetchFor(api.baseUrl),
         });
       resources.push({ kind: 'http_broker', close: () => broker.close() });
       register(policy, {
@@ -579,29 +586,14 @@ export async function startOperationalBridge(options) {
       /** @type {Record<string, boolean>} */
       const results = {};
       for (const service of services) {
-        const url = service.replayUrl ??
-          `${service.baseUrl}${await pathForAlias(options.repoRoot, table, service.alias)}`;
-        const response = await fetchImpl(url);
+        if (lifecycle.signal.aborted) throw new OperationalBridgeError('bridge_closed');
+        const response = await fetchFor(service.baseUrl)(smokeUrls.get(service.alias));
         results[service.alias] = response.status === 200;
         await response.arrayBuffer().catch(() => {});
       }
       return Object.freeze(results);
     },
   });
-}
-
-/**
- * @param {string} repoRoot
- * @param {{ bindings: OperationalBinding[] }} table
- * @param {string} alias
- */
-async function pathForAlias(repoRoot, table, alias) {
-  const binding = table.bindings.find((b) => b.alias === alias);
-  if (!binding) {
-    throw new OperationalBridgeError('unknown_alias');
-  }
-  const policy = await loadPolicy(path.join(repoRoot, binding.policy));
-  return policy.path;
 }
 
 /**
@@ -709,5 +701,6 @@ function writeDiscoveryJson(res, payload) {
 function closeHttp(server) {
   return new Promise((resolve) => {
     server.close(() => resolve(undefined));
+    server.closeAllConnections();
   });
 }

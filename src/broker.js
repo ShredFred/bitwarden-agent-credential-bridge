@@ -1,3 +1,4 @@
+import { recentLog } from './broker-log.mjs';
 import http from 'node:http';
 import {
   basicAuthorizationValue,
@@ -260,11 +261,7 @@ export async function startBroker(options) {
   /** @type {BrokerLogEntry[]} */
   const logs = [];
 
-  const rawLog =
-    options.log ??
-    ((entry) => {
-      logs.push(entry);
-    });
+  const rawLog = options.log ?? recentLog(logs);
 
   const suppliedClass =
     suppliedPolicy !== null &&
